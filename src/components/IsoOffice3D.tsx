@@ -245,22 +245,29 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     const sinY = Math.abs(Math.sin(c.yaw));
 
     // Compute dynamic minimum zoom so even wide viewports can never zoom out past the town edges
+    // (Allow slightly wider zoom-out in ALL FLOORS view for tall 7..15-floor skyscrapers!)
     const unitReachX = cosY * (frustum * aspect) * 0.5 + sinY * (frustum * 0.5 * 1.58);
     const unitReachZ = sinY * (frustum * aspect) * 0.5 + cosY * (frustum * 0.5 * 1.58);
-    const minZoomForMap = Math.max(0.56, (unitReachX * 2) / mapW, (unitReachZ * 2) / mapD);
+    const isTallAllView =
+      propsRef.current.viewedFloor === 'ALL' && stateRef.current.floorsUnlocked > 6;
+    const minZoomFloor = isTallAllView ? 0.34 : 0.56;
+    const minZoomForMap = isTallAllView
+      ? minZoomFloor
+      : Math.max(minZoomFloor, (unitReachX * 2) / mapW, (unitReachZ * 2) / mapD);
     c.zoom = Math.min(2.1, Math.max(minZoomForMap, c.zoom));
 
     const reachX = unitReachX / c.zoom;
     const reachZ = unitReachZ / c.zoom;
 
-    // Account for elevated targetY shifting where the center ray hits y=0 ground plane
-    const groundShiftX = -Math.sin(c.yaw) * c.targetY * (34 / 28);
-    const groundShiftZ = -Math.cos(c.yaw) * c.targetY * (34 / 28);
+    // Account for elevated targetY shifting the ground ray, while ALWAYS keeping the tower itself pannable!
+    const clampedElevY = Math.min(c.targetY, 16);
+    const groundShiftX = -Math.sin(c.yaw) * clampedElevY * (34 / 28);
+    const groundShiftZ = -Math.cos(c.yaw) * clampedElevY * (34 / 28);
 
-    const minTX = TOWN_BOUNDS.minX + reachX - groundShiftX;
-    const maxTX = TOWN_BOUNDS.maxX - reachX - groundShiftX;
-    const minTZ = TOWN_BOUNDS.minZ + reachZ - groundShiftZ;
-    const maxTZ = TOWN_BOUNDS.maxZ - reachZ - groundShiftZ;
+    const minTX = Math.min(-14, TOWN_BOUNDS.minX + reachX - groundShiftX);
+    const maxTX = Math.max(16, TOWN_BOUNDS.maxX - reachX - groundShiftX);
+    const minTZ = Math.min(-12, TOWN_BOUNDS.minZ + reachZ - groundShiftZ);
+    const maxTZ = Math.max(12, TOWN_BOUNDS.maxZ - reachZ - groundShiftZ);
 
     c.targetX =
       minTX <= maxTX
@@ -401,11 +408,12 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
   useEffect(() => {
     const c = camCtrlRef.current;
     if (viewedFloor === 'ALL') {
-      const midY = ((stateRef.current.floorsUnlocked - 1) * FLOOR_HEIGHT) / 2 + 1.5;
-      c.targetX = -2.2;
+      const fCount = stateRef.current.floorsUnlocked;
+      const midY = ((fCount - 1) * FLOOR_HEIGHT) / 2 + 1.5;
+      c.targetX = -1.5;
       c.targetY = midY;
       c.targetZ = 0.2;
-      c.zoom = Math.max(0.58, 0.95 - (stateRef.current.floorsUnlocked - 1) * 0.1);
+      c.zoom = Math.max(0.35, Math.min(0.95, 4.4 / Math.max(4.5, fCount + 2.2)));
     } else {
       c.targetY = (viewedFloor - 1) * FLOOR_HEIGHT + 1.2;
       c.targetX = viewedFloor === 1 ? -3.0 : 1.2;
@@ -433,8 +441,8 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       (frustum * aspect) / 2,
       frustum / 2,
       -frustum / 2,
-      -80,
-      180
+      -180,
+      300
     );
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -455,13 +463,15 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     scene.add(hemi);
 
     const sun = new THREE.DirectionalLight(0xfffaf0, 1.25);
-    sun.position.set(22, 38, 20);
+    sun.position.set(44, 115, 40);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -38;
-    sun.shadow.camera.right = 38;
-    sun.shadow.camera.top = 38;
-    sun.shadow.camera.bottom = -38;
+    sun.shadow.camera.left = -46;
+    sun.shadow.camera.right = 46;
+    sun.shadow.camera.top = 70;
+    sun.shadow.camera.bottom = -46;
+    sun.shadow.camera.near = 10;
+    sun.shadow.camera.far = 240;
     sun.shadow.bias = -0.0005;
     scene.add(sun);
 
@@ -1636,7 +1646,10 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
           ? ((state.floorsUnlocked - 1) * FLOOR_HEIGHT) / 2 + 1.4
           : (viewedFloor - 1) * FLOOR_HEIGHT + 1.2,
       targetZ: 0.2,
-      zoom: viewedFloor === 'ALL' ? Math.max(0.58, 0.92 - (state.floorsUnlocked - 1) * 0.09) : 0.95,
+      zoom:
+        viewedFloor === 'ALL'
+          ? Math.max(0.35, Math.min(0.95, 4.4 / Math.max(4.5, state.floorsUnlocked + 2.2)))
+          : 0.95,
       yaw: Math.PI / 4,
     };
     clampCamera();

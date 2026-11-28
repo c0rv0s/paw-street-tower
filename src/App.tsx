@@ -598,6 +598,37 @@ export const App: React.FC = () => {
             </div>
 
             <div className="floor-list">
+              {canSeeFloorExpansion && state.floorsUnlocked < MAX_FLOORS && (
+                <button
+                  className={`btn-secondary floor-buy-btn ${
+                    guideHighlight === 'FLOOR_BUY' ? 'tutorial-pulse' : ''
+                  }`}
+                  disabled={state.cash < nextFloorCost}
+                  onClick={handleBuyFloor}
+                >
+                  + BUILD FLOOR {state.floorsUnlocked + 1} (${nextFloorCost.toLocaleString()})
+                </button>
+              )}
+
+              {canSeeYardExpansion && (
+                <button
+                  className={`btn-secondary floor-buy-btn ${
+                    guideHighlight === 'YARD_BUY' ? 'tutorial-pulse' : ''
+                  }`}
+                  disabled={state.cash < YARD_EXPANSION_COST}
+                  onClick={() => {
+                    if (state.cash < YARD_EXPANSION_COST) return;
+                    setState((s) => buyYardExpansion(s));
+                    setViewedFloor(1);
+                    setSelectedNodeId(null);
+                    setSelectedEdgeId(null);
+                    setSelectedSlotId('Y7');
+                  }}
+                >
+                  + EXPAND WEST YARD (+6 LOTS · ${YARD_EXPANSION_COST.toLocaleString()})
+                </button>
+              )}
+
               {state.floorsUnlocked > 1 && (
                 <button
                   className={`floor-btn tower-all ${viewedFloor === 'ALL' ? 'active' : ''}`}
@@ -629,37 +660,6 @@ export const App: React.FC = () => {
                   </button>
                 );
               })}
-
-              {canSeeFloorExpansion && state.floorsUnlocked < MAX_FLOORS && (
-                <button
-                  className={`btn-secondary floor-buy-btn ${
-                    guideHighlight === 'FLOOR_BUY' ? 'tutorial-pulse' : ''
-                  }`}
-                  disabled={state.cash < nextFloorCost}
-                  onClick={handleBuyFloor}
-                >
-                  + BUILD FLOOR {state.floorsUnlocked + 1} (${nextFloorCost.toLocaleString()})
-                </button>
-              )}
-
-              {canSeeYardExpansion && (
-                <button
-                  className={`btn-secondary floor-buy-btn ${
-                    guideHighlight === 'YARD_BUY' ? 'tutorial-pulse' : ''
-                  }`}
-                  disabled={state.cash < YARD_EXPANSION_COST}
-                  onClick={() => {
-                    if (state.cash < YARD_EXPANSION_COST) return;
-                    setState((s) => buyYardExpansion(s));
-                    setViewedFloor(1);
-                    setSelectedNodeId(null);
-                    setSelectedEdgeId(null);
-                    setSelectedSlotId('Y7');
-                  }}
-                >
-                  + EXPAND WEST YARD (+6 LOTS · ${YARD_EXPANSION_COST.toLocaleString()})
-                </button>
-              )}
             </div>
           </div>
 
