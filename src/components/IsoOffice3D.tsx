@@ -33,6 +33,7 @@ import {
   inkedBox,
   toonMat,
 } from '../three/catModels';
+import { createCityEnvironment } from '../three/cityEnvironment';
 
 export interface IsoOffice3DProps {
   state: SimState;
@@ -344,20 +345,20 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     sun.position.set(22, 38, 20);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -28;
-    sun.shadow.camera.right = 28;
-    sun.shadow.camera.top = 28;
-    sun.shadow.camera.bottom = -28;
+    sun.shadow.camera.left = -38;
+    sun.shadow.camera.right = 38;
+    sun.shadow.camera.top = 38;
+    sun.shadow.camera.bottom = -38;
     sun.shadow.bias = -0.0005;
     scene.add(sun);
 
-    // --- STATIC WORLD CAMPUS GROUNDS ---
+    // --- STATIC WORLD CAMPUS GROUNDS & SURROUNDING PASTEL CITY ---
     const staticGroup = new THREE.Group();
     scene.add(staticGroup);
 
-    // Bright cheerful spring meadow lawn
+    // Bright cheerful spring meadow lawn (generous backdrop when zoomed out)
     const grass = new THREE.Mesh(
-      new THREE.PlaneGeometry(140, 140),
+      new THREE.PlaneGeometry(220, 220),
       toonMat(0xd1eb9e)
     );
     grass.rotation.x = -Math.PI / 2;
@@ -375,42 +376,30 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     yardSlab.position.set(-16.9, -0.02, 0.0);
     staticGroup.add(yardSlab);
 
-    // Front asphalt street + bright white dashed center line
-    const street = inkedBox(110, 0.1, 4.4, 0xb0bac8, false, false);
-    street.position.set(0, -0.07, 13.0);
+    // Front asphalt street + bright white dashed center line (skipping intersections)
+    const street = inkedBox(146, 0.1, 4.4, 0xb0bac8, false, false);
+    street.position.set(-4, -0.07, 13.0);
     staticGroup.add(street);
 
-    for (let sx = -46; sx <= 46; sx += 3.6) {
+    for (let sx = -68; sx <= 58; sx += 3.6) {
+      if (Math.abs(sx - 20.5) < 3.4 || Math.abs(sx - -41.5) < 3.4) continue;
       const dash = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.02, 0.2), toonMat(0xfffdf7));
       dash.position.set(sx, -0.01, 13.0);
       staticGroup.add(dash);
     }
 
-    // Wooden picket fence posts along far south lawn edge
-    for (let fx = -32; fx <= 26; fx += 2.2) {
-      const post = inkedBox(0.18, 0.65, 0.18, 0xc79b73, true, false);
-      post.position.set(fx, 0.3, 16.2);
-      staticGroup.add(post);
-    }
-    const fenceRail = inkedBox(58, 0.1, 0.1, 0xd9b18c, false, false);
-    fenceRail.position.set(-3, 0.48, 16.2);
-    staticGroup.add(fenceRail);
+    // Airy surrounding neighborhood: Paw Park behind the office, cross streets, pastel blocks & skyline!
+    const cityEnv = createCityEnvironment();
+    staticGroup.add(cityEnv.group);
 
-    // Puffy pastel campus trees (pushed clear of the optional West Yard 12-lot annex!)
+    // Campus edge trees framing the office & yard (all clear of West Annex, East Road, and Paw Park!)
     const treeCoords: [number, number, number][] = [
-      [-37.5, -8.2, 1.15],
-      [-38.2, 1.5, 0.95],
-      [-37.2, 8.6, 1.05],
-      [-28.5, -11.4, 1.05],
-      [-17.5, -11.4, 1.0],
-      [-6.5, -11.4, 1.1],
-      [9.5, -11.2, 1.05],
-      [17.5, -4.5, 1.15],
-      [17.8, 4.8, 0.95],
-      [-24.0, 17.6, 1.05],
-      [-11.0, 17.6, 1.0],
-      [2.5, 17.8, 1.1],
-      [15.5, 17.3, 0.9],
+      [-38.2, -7.8, 1.05],
+      [-38.4, 1.5, 0.95],
+      [-38.0, 8.2, 1.0],
+      [-28.5, -11.4, 1.0],
+      [16.8, -5.8, 1.0],
+      [16.8, 5.2, 0.95],
     ];
     for (const [tx, tz, sc] of treeCoords) {
       const tree = createPuffyTree(sc);
@@ -418,7 +407,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       staticGroup.add(tree);
     }
 
-    // Two cute animated street cars cruising back & forth!
+    // Two cute animated street cars cruising back & forth along Main Street!
     const carRed = createTinyCar(0xef5b5b);
     carRed.position.set(-24, 0, 12.0);
     staticGroup.add(carRed);
@@ -614,11 +603,29 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       camera.zoom = c.zoom;
       camera.updateProjectionMatrix();
 
-      // Street cars cruising!
+      // Street cars & neighborhood city traffic cruising!
       carRed.position.x += dt * 4.2;
-      if (carRed.position.x > 34) carRed.position.x = -34;
+      if (carRed.position.x > 46) carRed.position.x = -56;
       carMint.position.x -= dt * 3.6;
-      if (carMint.position.x < -34) carMint.position.x = 34;
+      if (carMint.position.x < -56) carMint.position.x = 46;
+
+      for (const v of cityEnv.vehicles) {
+        if (v.axis === 'x') {
+          v.mesh.position.x += dt * v.speed * v.dir;
+          if (v.dir > 0 && v.mesh.position.x > v.max) v.mesh.position.x = v.min;
+          if (v.dir < 0 && v.mesh.position.x < v.min) v.mesh.position.x = v.max;
+        } else {
+          v.mesh.position.z += dt * v.speed * v.dir;
+          if (v.dir > 0 && v.mesh.position.z > v.max) v.mesh.position.z = v.min;
+          if (v.dir < 0 && v.mesh.position.z < v.min) v.mesh.position.z = v.max;
+        }
+      }
+
+      // Gentle sparkling fountain water bob in Paw Park!
+      if (cityEnv.fountainWater) {
+        cityEnv.fountainWater.scale.y = 1.35 + Math.sin(t * 5.2) * 0.2;
+        cityEnv.fountainWater.position.y = 1.72 + Math.sin(t * 5.2) * 0.05;
+      }
 
       const ctx = threeRef.current;
       if (ctx) {
