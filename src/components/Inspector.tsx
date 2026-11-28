@@ -45,6 +45,7 @@ interface InspectorProps {
   onSetAllTradingAi: (enabled: boolean) => void;
   onUpgradeEdge: (id: string) => void;
   onSetEdgePriority: (id: string, priority: EdgePriority) => void;
+  onOpenCouriersModal: () => void;
 }
 
 type IndoorTab = 'CRAFT' | 'SELL' | 'STORE' | 'AI';
@@ -73,6 +74,7 @@ export const Inspector: React.FC<InspectorProps> = ({
   onSetAllTradingAi,
   onUpgradeEdge,
   onSetEdgePriority,
+  onOpenCouriersModal,
 }) => {
   const [indoorTab, setIndoorTab] = useState<IndoorTab>('CRAFT');
   const aiUnlocked = hasTech(state, 'TECH_QUANT_AI');
@@ -160,6 +162,9 @@ export const Inspector: React.FC<InspectorProps> = ({
             onClick={() => onUpgradeEdge(selectedEdge.id)}
           >
             UPGRADE COURIERS Lv.{selectedEdge.level + 1} (${upgCost})
+          </button>
+          <button className="btn-secondary" onClick={onOpenCouriersModal}>
+            🐾 VIEW ALL COURIER ROUTES
           </button>
         </div>
       </div>
@@ -720,21 +725,72 @@ export const Inspector: React.FC<InspectorProps> = ({
       )}
 
       {relatedEdges.length > 0 && (
-        <div className="route-chip-row">
-          {relatedEdges.map((e) => {
-            const isOut = e.fromId === selectedNode.id;
-            const other = state.nodes.find((n) => n.id === (isOut ? e.toId : e.fromId));
-            return (
-              <button
-                key={e.id}
-                className={`route-mini-chip ${e.congested ? 'jam' : ''}`}
-                onClick={() => onSelectEdge(e.id)}
-              >
-                {isOut ? '→' : '←'} {RESOURCES[e.resource].short}{' '}
-                {other ? getSlotMeta(other.slotId)?.label : ''}
-              </button>
-            );
-          })}
+        <div className="inline-routes-section">
+          <div className="inline-routes-head">
+            <span className="sub-title">🐾 COURIER ROUTES ({relatedEdges.length})</span>
+            <button className="inline-routes-all" onClick={onOpenCouriersModal}>
+              ALL ROUTES ↗
+            </button>
+          </div>
+          <div className="inline-route-list">
+            {relatedEdges.map((e) => {
+              const isOut = e.fromId === selectedNode.id;
+              const other = state.nodes.find((n) => n.id === (isOut ? e.toId : e.fromId));
+              const eRes = RESOURCES[e.resource];
+              const eUpgCost = getEdgeUpgradeCost(e);
+              const prio = (e.priority ?? 2) as EdgePriority;
+              const nextPrio: EdgePriority = prio === 2 ? 3 : prio === 3 ? 1 : 2;
+              const prioLbl = prio === 3 ? '▲ HIGH' : prio === 1 ? '▼ LOW' : 'NORM';
+              const otherSlot = other ? getSlotMeta(other.slotId)?.label : '';
+              return (
+                <div
+                  key={e.id}
+                  className={`inline-route-row ${e.congested ? 'jam' : ''}`}
+                >
+                  <div className="ir-top">
+                    <button
+                      className="ir-name-btn"
+                      onClick={() => onSelectEdge(e.id)}
+                      title={`Inspect route: ${eRes.name} (${eRes.short}) ${isOut ? 'to' : 'from'} ${other?.label ?? ''}`}
+                    >
+                      <span className="ir-dir">{isOut ? '→' : '←'}</span>
+                      <span
+                        className="ticker-pill"
+                        style={{ backgroundColor: eRes.color }}
+                      >
+                        {eRes.short}
+                      </span>
+                      <span className="ir-partner">
+                        {otherSlot} {other?.label ?? '?'}
+                      </span>
+                    </button>
+                    <span className={`ir-flow ${e.congested ? 'neg' : 'muted'}`}>
+                      {e.congested
+                        ? 'JAM!'
+                        : `${e.currentFlowPerSec.toFixed(1)}/${e.capacityPerSec.toFixed(1)}/s`}
+                    </span>
+                  </div>
+                  <div className="ir-controls">
+                    <button
+                      className={`ir-prio-btn prio-${prio}`}
+                      onClick={() => onSetEdgePriority(e.id, nextPrio)}
+                      title="Click to cycle delivery priority: NORM → HIGH → LOW"
+                    >
+                      {prioLbl}
+                    </button>
+                    <button
+                      className="btn-primary ir-upg-btn"
+                      disabled={state.cash < eUpgCost}
+                      onClick={() => onUpgradeEdge(e.id)}
+                      title={`Upgrade courier speed (+55%) & add extra cats at Lv.2+`}
+                    >
+                      Lv.{e.level} → Lv.{e.level + 1} (${eUpgCost})
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

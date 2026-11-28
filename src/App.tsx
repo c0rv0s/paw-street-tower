@@ -53,6 +53,7 @@ import { Sparkline } from './components/Sparkline';
 import { SaveModal } from './components/SaveModal';
 import { UpgradesModal } from './components/UpgradesModal';
 import { GuidePlaybookModal, TutorialCoach } from './components/TutorialCoach';
+import { CouriersModal } from './components/CouriersModal';
 import { simAudio } from './engine/audio';
 
 const TICK_MS = 100;
@@ -92,6 +93,7 @@ export const App: React.FC = () => {
   const [showSaves, setShowSaves] = useState(false);
   const [showUpgrades, setShowUpgrades] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
+  const [showCouriers, setShowCouriers] = useState(false);
 
   const contractsPanelRef = useRef<HTMLDivElement>(null);
 
@@ -131,6 +133,7 @@ export const App: React.FC = () => {
         setShowSaves(false);
         setShowUpgrades(false);
         setShowGuide(false);
+        setShowCouriers(false);
       } else if (e.key === ' ') {
         e.preventDefault();
         setState((s) => ({ ...s, speed: s.speed === 0 ? 1 : 0 }));
@@ -382,6 +385,20 @@ export const App: React.FC = () => {
   const creditAmt = hasUpgrade(state, 'CREDIT_PRIME') ? 1500 : 500;
   const nextFloorCost = getNextFloorCost(state.floorsUnlocked);
   const guideHighlight = activeUnlockGuide?.highlightTarget ?? null;
+  const jammedRouteCount = state.edges.filter((e) => e.congested).length;
+
+  const handleUpgradeAllJammed = () => {
+    setState((prev) => {
+      let next = prev;
+      const jammed = prev.edges
+        .filter((e) => e.congested)
+        .sort((a, b) => a.level - b.level);
+      for (const e of jammed) {
+        next = upgradeEdge(next, e.id);
+      }
+      return next;
+    });
+  };
 
   return (
     <div className="app-shell">
@@ -461,6 +478,14 @@ export const App: React.FC = () => {
             title="Research New Tech Stages & Office Perks"
           >
             🔬 RESEARCH {affordableResearchCount > 0 ? `(${affordableResearchCount})` : ''}
+          </button>
+
+          <button
+            className={`btn-xs ${jammedRouteCount > 0 ? 'btn-warn' : ''}`}
+            onClick={() => setShowCouriers(true)}
+            title="Manage & Upgrade Courier Cat Delivery Routes"
+          >
+            🐾 {jammedRouteCount > 0 ? `${jammedRouteCount} JAM` : 'ROUTES'}
           </button>
 
           <button
@@ -780,6 +805,7 @@ export const App: React.FC = () => {
             onSetEdgePriority={(id, prio) =>
               setState((s) => setEdgePriority(s, id, prio))
             }
+            onOpenCouriersModal={() => setShowCouriers(true)}
           />
 
           <div
@@ -887,6 +913,24 @@ export const App: React.FC = () => {
           onRestartTutorial={() => setState((s) => restartTutorial(s))}
           onToggleUnlockGuides={(enabled) => setState((s) => toggleUnlockGuides(s, enabled))}
           onClose={() => setShowGuide(false)}
+        />
+      )}
+
+      {showCouriers && (
+        <CouriersModal
+          state={state}
+          onUpgradeEdge={(id) => setState((s) => upgradeEdge(s, id))}
+          onSetEdgePriority={(id, prio) => setState((s) => setEdgePriority(s, id, prio))}
+          onUpgradeAllJammed={handleUpgradeAllJammed}
+          onFocusNode={(nodeId) => {
+            const n = state.nodes.find((x) => x.id === nodeId);
+            if (!n) return;
+            setViewedFloor(n.floor === 0 ? 1 : n.floor);
+            setSelectedNodeId(n.id);
+            setSelectedSlotId(n.slotId);
+            setSelectedEdgeId(null);
+          }}
+          onClose={() => setShowCouriers(false)}
         />
       )}
     </div>

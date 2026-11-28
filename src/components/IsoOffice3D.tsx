@@ -120,6 +120,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const overlayRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const lastTagPosRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const courierMemRef = useRef<Map<string, { progress: number; dir: 1 | -1; carrying: boolean }>>(
     new Map()
   );
@@ -910,16 +911,28 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
 
       renderer.render(scene, camera);
 
-      // Project 3D room/pad/edge anchors -> crisp 2D HTML badges directly (zero React re-renders!)
+      // Project 3D room/pad/edge anchors -> exact integer-pixel 2D HTML positions
+      // (batched read then write, no fractional subpixel transforms or GPU bitmap blur!)
       const cw = container.clientWidth;
       const ch = container.clientHeight;
+      const updates: { el: HTMLDivElement; key: string; ix: number; iy: number }[] = [];
       for (const item of overlayItemsRef.current) {
         const el = overlayRefs.current.get(item.key);
         if (!el) continue;
         tmpVec.copy(item.worldPos).project(camera);
         const sx = (tmpVec.x * 0.5 + 0.5) * cw;
         const sy = (-tmpVec.y * 0.5 + 0.5) * ch;
-        el.style.transform = `translate(-50%, -50%) translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+        const ix = Math.round(sx - el.offsetWidth * 0.5);
+        const iy = Math.round(sy - el.offsetHeight * 0.5);
+        const prev = lastTagPosRef.current.get(item.key);
+        if (!prev || prev.x !== ix || prev.y !== iy) {
+          updates.push({ el, key: item.key, ix, iy });
+        }
+      }
+      for (const u of updates) {
+        u.el.style.left = `${u.ix}px`;
+        u.el.style.top = `${u.iy}px`;
+        lastTagPosRef.current.set(u.key, { x: u.ix, y: u.iy });
       }
     };
 
@@ -1548,7 +1561,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       )}
 
       {/* Crisp 2D Screen-Projected Room & Route Badges (anchored on room doorway/edge, never covering cats!) */}
-      <div className="iso-overlay-layer" style={{ opacity: showLabels ? 1 : 0, pointerEvents: showLabels ? undefined : 'none' }}>
+      <div className="iso-overlay-layer" style={{ display: showLabels ? undefined : 'none' }}>
         {overlayItems.map((item) => {
           if (item.kind === 'NODE' && item.nodeId) {
             const node = nodeMap.get(item.nodeId);
@@ -1611,7 +1624,10 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
                 key={item.key}
                 ref={(el) => {
                   if (el) overlayRefs.current.set(item.key, el);
-                  else overlayRefs.current.delete(item.key);
+                  else {
+                    overlayRefs.current.delete(item.key);
+                    lastTagPosRef.current.delete(item.key);
+                  }
                 }}
                 className={`iso-tag node-tag role-${bp?.kind.toLowerCase() ?? 'other'} ${
                   isSel ? 'selected' : ''
@@ -1709,7 +1725,10 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
                 key={item.key}
                 ref={(el) => {
                   if (el) overlayRefs.current.set(item.key, el);
-                  else overlayRefs.current.delete(item.key);
+                  else {
+                    overlayRefs.current.delete(item.key);
+                    lastTagPosRef.current.delete(item.key);
+                  }
                 }}
                 className={`iso-tag empty-tag ${isSel ? 'selected' : ''} ${
                   isMoveTarget ? 'target-valid' : ''
@@ -1740,7 +1759,10 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
                 key={item.key}
                 ref={(el) => {
                   if (el) overlayRefs.current.set(item.key, el);
-                  else overlayRefs.current.delete(item.key);
+                  else {
+                    overlayRefs.current.delete(item.key);
+                    lastTagPosRef.current.delete(item.key);
+                  }
                 }}
                 className={`iso-tag locked-tag ${canAfford ? 'affordable' : ''}`}
                 onClick={(e) => {
@@ -1769,7 +1791,10 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
                 key={item.key}
                 ref={(el) => {
                   if (el) overlayRefs.current.set(item.key, el);
-                  else overlayRefs.current.delete(item.key);
+                  else {
+                    overlayRefs.current.delete(item.key);
+                    lastTagPosRef.current.delete(item.key);
+                  }
                 }}
                 className={`iso-tag edge-tag ${isSel ? 'selected' : ''} ${
                   edge.congested ? 'congested' : ''
