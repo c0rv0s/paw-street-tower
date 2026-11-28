@@ -1,0 +1,1854 @@
+import {
+  AutomationRules,
+  Contract,
+  Edge,
+  EdgePriority,
+  MarketShock,
+  NodeInstance,
+  ResourceId,
+  SimState,
+  StationZone,
+  TechStageDef,
+  TechStageId,
+  UpgradeId,
+} from './types';
+import { applyMarketTradeImpact, createInitialMarket, stepMarket } from './market';
+import {
+  BLUEPRINTS,
+  CONTRACT_CLIENTS,
+  MILESTONES,
+  RESOURCES,
+  SHOCK_TEMPLATES,
+  TECH_STAGES,
+  UPGRADES,
+} from '../game/marginConfig';
+import { simAudio } from './audio';
+
+export const SIM_VERSION = 5;
+
+export function hasTech(state: SimState, techId?: TechStageId): boolean {
+  if (!techId) return true;
+  return state.unlockedTechs?.includes(techId) ?? false;
+}
+
+export function isResourceUnlocked(state: SimState, resId: ResourceId): boolean {
+  const def = RESOURCES[resId];
+  return def ? hasTech(state, def.requiredTech) : false;
+}
+
+export function isBlueprintUnlocked(state: SimState, blueprintId: string): boolean {
+  const bp = BLUEPRINTS[blueprintId];
+  return bp ? hasTech(state, bp.requiredTech) : false;
+}
+
+export function getNextAvailableTech(state: SimState): TechStageDef | null {
+  for (const stage of TECH_STAGES) {
+    if (hasTech(state, stage.id)) continue;
+    if (!stage.requires || hasTech(state, stage.requires)) {
+      return stage;
+    }
+  }
+  return null;
+}
+
+export const MAX_FLOORS = 6;
+export const ROOMS_PER_FLOOR = 6;
+export const YARD_LOTS_PER_WING = 6;
+export const MAX_YARD_EXPANSIONS = 2; // Up to 12 outdoor lots!
+export const YARD_EXPANSION_COST = 1100;
+
+export interface BuildingSlotMeta {
+  slotId: string;
+  label: string; // e.g., "101", "204", "LOT 01", "LOT 12"
+  zone: 'INDOOR' | 'OUTDOOR';
+  floor: number; // 0 = Outdoor Yard, 1..N = Building Floor
+  index: number; // 0..11 for yard, 0..5 for indoor
+}
+
+export function getYardSlots(yardExpansions = 1): BuildingSlotMeta[] {
+  const count = Math.min(MAX_YARD_EXPANSIONS, Math.max(1, yardExpansions)) * YARD_LOTS_PER_WING;
+  return Array.from({ length: count }, (_, i) => ({
+    slotId: `Y${i + 1}`,
+    label: `LOT ${String(i + 1).padStart(2, '0')}`,
+    zone: 'OUTDOOR' as const,
+    floor: 0,
+    index: i,
+  }));
+}
+
+export function getFloorSlots(floor: number): BuildingSlotMeta[] {
+  return Array.from({ length: ROOMS_PER_FLOOR }, (_, i) => ({
+    slotId: `F${floor}_R${i + 1}`,
+    label: `${floor}0${i + 1}`,
+    zone: 'INDOOR' as const,
+    floor,
+    index: i,
+  }));
+}
+
+export function getSlotMeta(slotId: string): BuildingSlotMeta | null {
+  if (slotId.startsWith('Y')) {
+    const idx = parseInt(slotId.slice(1), 10) - 1;
+    const maxLots = MAX_YARD_EXPANSIONS * YARD_LOTS_PER_WING;
+    if (idx >= 0 && idx < maxLots) {
+      return {
+        slotId,
+        label: `LOT ${String(idx + 1).padStart(2, '0')}`,
+        zone: 'OUTDOOR',
+        floor: 0,
+        index: idx,
+      };
+    }
+  }
+  const m = /^F(\d+)_R(\d+)$/.exec(slotId);
+  if (m) {
+    const floor = parseInt(m[1], 10);
+    const idx = parseInt(m[2], 10) - 1;
+    if (floor >= 1 && idx >= 0 && idx < ROOMS_PER_FLOOR) {
+      return { slotId, label: `${floor}0${idx + 1}`, zone: 'INDOOR', floor, index: idx };
+    }
+  }
+  return null;
+}
+
+export function getSlotUnlockCost(slotId: string, state: SimState): number {
+  const meta = getSlotMeta(slotId);
+  if (!meta) return 200;
+  if (meta.zone === 'OUTDOOR') {
+    const yardUnlocked = state.unlockedSlots.filter((s) => s.startsWith('Y')).length;
+    return Math.round(140 * Math.pow(1.42, Math.max(0, yardUnlocked - 2)));
+  }
+  const floorRoomsUnlocked = state.unlockedSlots.filter((s) =>
+    s.startsWith(`F${meta.floor}_R`)
+  ).length;
+  const floorBase = meta.floor === 1 ? 180 : 320 * Math.pow(1.45, meta.floor - 1);
+  return Math.round(floorBase * Math.pow(1.4, Math.max(0, floorRoomsUnlocked - 1)));
+}
+
+export function getNextFloorCost(floorsUnlocked: number): number {
+  return Math.round(1400 * Math.pow(2.15, Math.max(0, floorsUnlocked - 1)));
+}
+
+export function getVisibleCatCount(node: NodeInstance): number {
+  const bp = BLUEPRINTS[node.blueprintId];
+  if (!bp) return 1;
+  if (bp.kind === 'WAREHOUSE') return Math.min(3, Math.max(1, Math.ceil(node.level / 2)));
+  return Math.min(6, Math.max(1, node.level));
+}
+
+export function defaultRules(): AutomationRules {
+  return {
+    enabled: true,
+    maxBuyPrice: null,
+    minSellPrice: null,
+    minMargin: null,
+    contractPriority: true,
+    overclock: 1,
+    aiManaged: false,
+  };
+}
+
+export function hasUpgrade(state: SimState, id: UpgradeId): boolean {
+  return state.upgrades?.includes(id) ?? false;
+}
+
+export function getNodeStorageCap(node: NodeInstance): number {
+  const bp = BLUEPRINTS[node.blueprintId];
+  if (!bp) return 20;
+  return Math.round(bp.storageCapacity * (1 + (node.level - 1) * 0.55));
+}
+
+export function getNodeUpgradeCost(node: NodeInstance): number {
+  const bp = BLUEPRINTS[node.blueprintId];
+  if (!bp) return 100;
+  return Math.round(bp.upgradeBaseCost * Math.pow(1.65, node.level - 1));
+}
+
+export function getEdgeUpgradeCost(edge: Edge): number {
+  return Math.round(60 * Math.pow(1.7, edge.level - 1));
+}
+
+export function getEdgeCapacity(level: number, hasBulkFreight = false): number {
+  const base = 1.6 * Math.pow(1.55, level - 1);
+  return Number((hasBulkFreight ? base * 1.35 : base).toFixed(2));
+}
+
+export function getNodeOutputResource(node: NodeInstance): ResourceId | null {
+  const bp = BLUEPRINTS[node.blueprintId];
+  if (!bp) return null;
+  if ((bp.kind === 'IMPORTER' || bp.kind === 'GENERATOR') && bp.resource) return bp.resource;
+  if (bp.kind === 'PROCESSOR' && bp.recipe) return bp.recipe.output;
+  return null;
+}
+
+export function getNodeInputResources(node: NodeInstance): ResourceId[] {
+  const bp = BLUEPRINTS[node.blueprintId];
+  if (!bp) return [];
+  if (bp.kind === 'PROCESSOR' && bp.recipe) {
+    return Object.keys(bp.recipe.inputs) as ResourceId[];
+  }
+  if ((bp.kind === 'SELLER' || bp.kind === 'AI_HUB') && bp.resource) {
+    return [bp.resource];
+  }
+  if (bp.kind === 'WAREHOUSE') {
+    return node.storedResource ? [node.storedResource] : [];
+  }
+  return [];
+}
+
+/**
+ * Smart Auto-Routing Engine:
+ * Automatically wires Courier Cat routes across all stations & floors!
+ * - If one or more Catbox Storage units are assigned to resource R:
+ *     Producers(R) -> Storage(R) -> Consumers(R)  [Storage acts strictly as intermediary hub!]
+ * - Otherwise (no Storage assigned to R):
+ *     Producers(R) -> Consumers(R) directly!
+ * - Craft Desks & AI Hubs default to HIGH priority (3) when a Sales Desk also competes for R,
+ *   while preserving any custom priority/level upgrades on existing routes.
+ */
+export function syncAutoRoutes(state: SimState): SimState {
+  const existingByKey = new Map<string, Edge>();
+  for (const e of state.edges) {
+    existingByKey.set(`${e.fromId}|${e.toId}|${e.resource}`, e);
+  }
+
+  const hasBulk = hasUpgrade(state, 'BULK_FREIGHT');
+  const nextEdges: Edge[] = [];
+  let nextId = state.nextId;
+
+  // Group producers, storages, and consumers by resource
+  const producersByRes = new Map<ResourceId, NodeInstance[]>();
+  const storagesByRes = new Map<ResourceId, NodeInstance[]>();
+  const consumersByRes = new Map<ResourceId, NodeInstance[]>();
+
+  const pushMap = (map: Map<ResourceId, NodeInstance[]>, r: ResourceId, n: NodeInstance) => {
+    const arr = map.get(r) ?? [];
+    arr.push(n);
+    map.set(r, arr);
+  };
+
+  for (const node of state.nodes) {
+    const bp = BLUEPRINTS[node.blueprintId];
+    if (!bp) continue;
+
+    const outRes = getNodeOutputResource(node);
+    if (outRes) pushMap(producersByRes, outRes, node);
+
+    if (bp.kind === 'WAREHOUSE' && node.storedResource) {
+      pushMap(storagesByRes, node.storedResource, node);
+    } else if (bp.kind === 'PROCESSOR' && bp.recipe) {
+      for (const r of Object.keys(bp.recipe.inputs) as ResourceId[]) {
+        pushMap(consumersByRes, r, node);
+      }
+    } else if ((bp.kind === 'SELLER' || bp.kind === 'AI_HUB') && bp.resource) {
+      pushMap(consumersByRes, bp.resource, node);
+    }
+  }
+
+  const allRes = new Set<ResourceId>([
+    ...producersByRes.keys(),
+    ...storagesByRes.keys(),
+    ...consumersByRes.keys(),
+  ]);
+
+  const addOrKeepEdge = (
+    from: NodeInstance,
+    to: NodeInstance,
+    resource: ResourceId,
+    defaultPriority: EdgePriority
+  ) => {
+    if (from.id === to.id) return;
+    const key = `${from.id}|${to.id}|${resource}`;
+    const prev = existingByKey.get(key);
+    if (prev) {
+      nextEdges.push(prev);
+    } else {
+      nextEdges.push({
+        id: `E${nextId++}`,
+        fromId: from.id,
+        toId: to.id,
+        resource,
+        capacityPerSec: getEdgeCapacity(1, hasBulk),
+        level: 1,
+        priority: defaultPriority,
+        currentFlowPerSec: 0,
+        congested: false,
+      });
+    }
+  };
+
+  for (const res of allRes) {
+    const producers = producersByRes.get(res) ?? [];
+    const storages = storagesByRes.get(res) ?? [];
+    const consumers = consumersByRes.get(res) ?? [];
+
+    const hasCraftOrAiConsumer = consumers.some((c) => {
+      const k = BLUEPRINTS[c.blueprintId]?.kind;
+      return k === 'PROCESSOR' || k === 'AI_HUB';
+    });
+
+    const consumerPriority = (c: NodeInstance): EdgePriority => {
+      const k = BLUEPRINTS[c.blueprintId]?.kind;
+      if (k === 'AI_HUB') return 3;
+      if (k === 'PROCESSOR') return hasCraftOrAiConsumer ? 3 : 2;
+      // Sellers yield to active Craft/AI consumers if both want the same resource!
+      return hasCraftOrAiConsumer ? 1 : 2;
+    };
+
+    if (storages.length > 0) {
+      // Intermediary buffer mode: Producers -> Storage -> Consumers
+      for (const p of producers) {
+        for (const s of storages) {
+          addOrKeepEdge(p, s, res, 3);
+        }
+      }
+      for (const s of storages) {
+        for (const c of consumers) {
+          addOrKeepEdge(s, c, res, consumerPriority(c));
+        }
+      }
+    } else {
+      // Direct mode: Producers -> Consumers
+      for (const p of producers) {
+        for (const c of consumers) {
+          addOrKeepEdge(p, c, res, consumerPriority(c));
+        }
+      }
+    }
+  }
+
+  return {
+    ...state,
+    edges: nextEdges,
+    nextId,
+  };
+}
+
+export function computeProcessorUnitMargin(
+  node: NodeInstance,
+  state: SimState
+): number {
+  const bp = BLUEPRINTS[node.blueprintId];
+  if (!bp || !bp.recipe) return 0;
+  let inputCost = 0;
+  for (const [resId, qty] of Object.entries(bp.recipe.inputs)) {
+    const r = resId as ResourceId;
+    inputCost += (state.market[r]?.price ?? 0) * (qty ?? 0);
+  }
+  const outputVal =
+    (state.market[bp.recipe.output]?.price ?? 0) * bp.recipe.outputQty;
+  const oc = Math.max(1, Math.min(2, node.rules.overclock ?? 1));
+  const wingSpeed = hasUpgrade(state, 'OFFICE_WING_2') ? 1.15 : 1;
+  const speedMult = (1 + (node.level - 1) * 0.45) * oc * wingSpeed;
+  const leanMult =
+    (hasUpgrade(state, 'LEAN_OPS') ? 0.72 : 1) *
+    (hasUpgrade(state, 'OFFICE_WING_1') ? 0.9 : 1);
+  const overheadPerCraft =
+    bp.recipe.operatingCostPerSec *
+    (1 + (node.level - 1) * 0.25) *
+    oc *
+    oc *
+    leanMult *
+    (bp.recipe.cycleSeconds / speedMult);
+  return outputVal - inputCost - overheadPerCraft;
+}
+
+function addLog(
+  state: SimState,
+  text: string,
+  tone: 'info' | 'good' | 'warn' | 'bad' = 'info'
+) {
+  state.logs.unshift({
+    id: state.nextId++,
+    timeSec: Math.floor(state.simTimeSec),
+    text,
+    tone,
+  });
+  if (state.logs.length > 36) {
+    state.logs.pop();
+  }
+}
+
+function rollShock(nextId: number, unlockedTechs: TechStageId[] = []): MarketShock {
+  const allowed = SHOCK_TEMPLATES.filter((tpl) => {
+    const req = RESOURCES[tpl.resource]?.requiredTech;
+    return !req || unlockedTechs.includes(req);
+  });
+  const pool = allowed.length > 0 ? allowed : SHOCK_TEMPLATES.slice(0, 3);
+  const tpl = pool[Math.floor(Math.random() * pool.length)];
+  return {
+    id: `SHK-${nextId}`,
+    title: tpl.title,
+    description: tpl.description,
+    resource: tpl.resource,
+    priceMultiplier: tpl.priceMultiplier,
+    remainingSec: tpl.durationSec,
+    totalSec: tpl.durationSec,
+  };
+}
+
+function spawnContract(state: SimState): Contract {
+  const sellable: ResourceId[] = ['ALLOY'];
+  const builtBps = new Set(state.nodes.map((n) => n.blueprintId));
+  if (hasTech(state, 'TECH_SILICON')) {
+    sellable.push('WAFER');
+    if (builtBps.has('PROC_FAB') || builtBps.has('PROC_WAFER') || state.cash > 700) {
+      sellable.push('CHIP');
+    }
+    if (builtBps.has('GEN_REACTOR')) sellable.push('ENERGY');
+  }
+  if (hasTech(state, 'TECH_POLYMER')) {
+    sellable.push('CASING', 'COMPOSITE', 'BATTERY');
+    if (builtBps.has('PROC_CIRCUIT') || state.cash > 1400) sellable.push('CIRCUIT');
+  }
+  if (hasTech(state, 'TECH_COMPUTERS')) {
+    sellable.push('COMPUTER', 'DRONE');
+  }
+  if (hasTech(state, 'TECH_DATACENTER')) {
+    sellable.push('SERVER_RACK');
+    if (builtBps.has('PROC_QUANTUM') || state.cash > 12000) sellable.push('QUANTUM');
+    if (builtBps.has('PROC_AI_CORE') || state.cash > 22000) sellable.push('AI_CORE');
+  }
+
+  const resId = sellable[Math.floor(Math.random() * sellable.length)];
+  const def = RESOURCES[resId];
+  const tierScale =
+    def.tier === 0 ? 1.4 : def.tier === 1 ? 1 : def.tier === 2 ? 0.6 : def.tier === 3 ? 0.35 : 0.2;
+  const requiredQty = Math.max(4, Math.round((15 + Math.random() * 20) * tierScale));
+  const brokerBonus = hasUpgrade(state, 'CONTRACT_DESK');
+  const durationSec = Math.round((58 + requiredQty * 1.7) * (brokerBonus ? 1.2 : 1));
+  const pricePerUnit = Number((def.basePrice * (1.22 + Math.random() * 0.16)).toFixed(2));
+  const bonusCash = Math.round(
+    requiredQty * def.basePrice * 0.35 * (brokerBonus ? 1.25 : 1)
+  );
+  const penaltyCash = Math.round(requiredQty * def.basePrice * 0.25);
+  const client = CONTRACT_CLIENTS[Math.floor(Math.random() * CONTRACT_CLIENTS.length)];
+
+  return {
+    id: `CTR-${state.nextId++}`,
+    client,
+    resource: resId,
+    requiredQty,
+    deliveredQty: 0,
+    pricePerUnit,
+    bonusCash,
+    penaltyCash,
+    remainingSec: durationSec,
+    totalSec: durationSec,
+    accepted: false,
+  };
+}
+
+function runPredictiveAiAutopilot(state: SimState) {
+  const aiTier = state.activeAiTier;
+  if (aiTier === 0) return;
+
+  for (const node of state.nodes) {
+    if (!node.rules.aiManaged) {
+      node.aiNote = undefined;
+      continue;
+    }
+    const bp = BLUEPRINTS[node.blueprintId];
+    if (!bp || !bp.resource) continue;
+    if (bp.kind !== 'IMPORTER' && bp.kind !== 'SELLER') continue;
+
+    const res = bp.resource;
+    const def = RESOURCES[res];
+    const m = state.market[res];
+    const hist = m.history;
+    const mean =
+      hist.length > 0
+        ? hist.reduce((acc, v) => acc + v, 0) / hist.length
+        : def.basePrice;
+    const variance =
+      hist.length > 1
+        ? hist.reduce((acc, v) => acc + (v - mean) * (v - mean), 0) / hist.length
+        : def.volatility * def.volatility;
+    const std = Math.sqrt(Math.max(0.01, variance));
+
+    const cap = getNodeStorageCap(node);
+    const fillRatio = Math.min(1, (node.inventory[res] ?? 0) / Math.max(1, cap));
+
+    const activeShockForRes =
+      state.activeShock && state.activeShock.resource === res ? state.activeShock : null;
+    const upcomingShockForRes =
+      aiTier >= 2 &&
+      state.upcomingShock &&
+      state.upcomingShock.resource === res &&
+      state.nextShockInSec <= 28
+        ? state.upcomingShock
+        : null;
+
+    if (bp.kind === 'IMPORTER') {
+      let targetBuy = mean - 0.15 * std + (0.35 - fillRatio) * 1.1 * std;
+      let note = `Quant: Dip buy <= $${targetBuy.toFixed(2)}`;
+
+      if (fillRatio < 0.18) {
+        targetBuy = Math.max(targetBuy, m.price * 1.05);
+        note = `Quant: Restocking buffer`;
+      }
+
+      if (aiTier >= 2) {
+        if (upcomingShockForRes && upcomingShockForRes.priceMultiplier > 1.1) {
+          targetBuy = Math.max(def.basePrice * 1.18, m.price * 1.15);
+          note = `Oracle: Pre-buying before ${upcomingShockForRes.title}!`;
+        } else if (upcomingShockForRes && upcomingShockForRes.priceMultiplier < 0.85) {
+          targetBuy = fillRatio < 0.15 ? m.price : def.basePrice * 0.78;
+          note = `Oracle: Waiting for ${upcomingShockForRes.title} dip`;
+        } else if (activeShockForRes && activeShockForRes.priceMultiplier < 0.85) {
+          targetBuy = def.basePrice * 0.92;
+          note = `Oracle: Scooping crash bargain!`;
+        } else if (activeShockForRes && activeShockForRes.priceMultiplier > 1.1) {
+          targetBuy = fillRatio < 0.12 ? def.basePrice * 1.2 : def.basePrice * 1.05;
+          note = `Oracle: Throttling buy during spike`;
+        }
+      }
+
+      const clamped = Math.max(def.minPrice, Math.min(def.maxPrice, targetBuy));
+      node.rules.maxBuyPrice = Number(clamped.toFixed(2));
+      node.aiNote = note;
+    } else if (bp.kind === 'SELLER') {
+      let targetSell = mean + 0.25 * std - Math.max(0, fillRatio - 0.65) * 1.8 * std;
+      let note = `Quant: Peak sell >= $${targetSell.toFixed(2)}`;
+
+      if (fillRatio > 0.85) {
+        targetSell = Math.min(targetSell, m.price * 0.98);
+        note = `Quant: Clearing full room`;
+      }
+
+      if (aiTier >= 2) {
+        if (upcomingShockForRes && upcomingShockForRes.priceMultiplier > 1.1) {
+          targetSell =
+            fillRatio > 0.92
+              ? m.price
+              : def.basePrice * (upcomingShockForRes.priceMultiplier * 0.82);
+          note = `Oracle: Holding stock for ${upcomingShockForRes.title}!`;
+        } else if (activeShockForRes && activeShockForRes.priceMultiplier > 1.1) {
+          targetSell = def.basePrice * (1 + (activeShockForRes.priceMultiplier - 1) * 0.55);
+          note = `Oracle: Dumping into spike peak!`;
+        } else if (upcomingShockForRes && upcomingShockForRes.priceMultiplier < 0.85) {
+          targetSell = def.minPrice;
+          note = `Oracle: Liquidating before crash!`;
+        } else if (activeShockForRes && activeShockForRes.priceMultiplier < 0.85) {
+          targetSell = fillRatio > 0.9 ? m.price : def.basePrice * 0.96;
+          note = `Oracle: Holding through crash`;
+        }
+      }
+
+      const clamped = Math.max(def.minPrice, Math.min(def.maxPrice, targetSell));
+      node.rules.minSellPrice = Number(clamped.toFixed(2));
+      node.aiNote = note;
+    }
+  }
+}
+
+export function migrateSimState(raw: unknown): SimState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const s = raw as Partial<SimState>;
+  if (!Array.isArray(s.nodes) || !Array.isArray(s.edges) || !s.market) return null;
+
+  const freshMarket = createInitialMarket(RESOURCES);
+  const mergedMarket = { ...freshMarket, ...s.market } as SimState['market'];
+
+  // Assign any legacy nodes without a valid slotId into yard pads or office rooms cleanly
+  const usedSlots = new Set<string>();
+  const unlockedSlots = new Set<string>(
+    Array.isArray(s.unlockedSlots) && s.unlockedSlots.length > 0
+      ? s.unlockedSlots
+      : ['Y1', 'Y2', 'F1_R1', 'F1_R2']
+  );
+
+  let floorsUnlocked = Math.max(1, s.floorsUnlocked ?? 1);
+  let yardExpansions = Math.max(1, s.yardExpansions ?? 1);
+
+  const allocSlot = (zone: StationZone): { slotId: string; floor: number } => {
+    if (zone === 'OUTDOOR' || zone === 'BOTH') {
+      const maxLots = MAX_YARD_EXPANSIONS * YARD_LOTS_PER_WING;
+      for (let i = 1; i <= maxLots; i++) {
+        const sid = `Y${i}`;
+        if (!usedSlots.has(sid)) {
+          usedSlots.add(sid);
+          unlockedSlots.add(sid);
+          if (i > YARD_LOTS_PER_WING) yardExpansions = 2;
+          return { slotId: sid, floor: 0 };
+        }
+      }
+    }
+    for (let f = 1; f <= MAX_FLOORS; f++) {
+      for (let r = 1; r <= ROOMS_PER_FLOOR; r++) {
+        const sid = `F${f}_R${r}`;
+        if (!usedSlots.has(sid)) {
+          usedSlots.add(sid);
+          unlockedSlots.add(sid);
+          floorsUnlocked = Math.max(floorsUnlocked, f);
+          return { slotId: sid, floor: f };
+        }
+      }
+    }
+    return { slotId: 'F1_R1', floor: 1 };
+  };
+
+  const migratedNodes: NodeInstance[] = s.nodes
+    .filter((n) => Boolean(BLUEPRINTS[n.blueprintId]))
+    .map((n) => {
+      const bp = BLUEPRINTS[n.blueprintId];
+      let slotId = n.slotId;
+      let floor = n.floor;
+      const validMeta = slotId ? getSlotMeta(slotId) : null;
+      if (!validMeta || usedSlots.has(slotId)) {
+        const assigned = allocSlot(bp.zone);
+        slotId = assigned.slotId;
+        floor = assigned.floor;
+      } else {
+        usedSlots.add(slotId);
+        unlockedSlots.add(slotId);
+        floor = validMeta.floor;
+        if (validMeta.floor > floorsUnlocked) floorsUnlocked = validMeta.floor;
+        if (validMeta.zone === 'OUTDOOR' && validMeta.index >= YARD_LOTS_PER_WING) {
+          yardExpansions = 2;
+        }
+      }
+      let storedResource = n.storedResource ?? null;
+      if (bp.kind === 'WAREHOUSE' && !storedResource) {
+        // Infer stored resource from legacy incoming edges or inventory
+        const invKey = Object.keys(n.inventory ?? {}).find(
+          (k) => (n.inventory?.[k as ResourceId] ?? 0) > 0.05
+        ) as ResourceId | undefined;
+        const incEdge = (s.edges ?? []).find((e) => e.toId === n.id);
+        storedResource = invKey ?? incEdge?.resource ?? 'ALLOY';
+      }
+      return {
+        ...n,
+        slotId,
+        floor,
+        storedResource,
+        rules: {
+          ...defaultRules(),
+          ...(n.rules ?? {}),
+          overclock: n.rules?.overclock ?? 1,
+          aiManaged: n.rules?.aiManaged ?? false,
+        },
+      };
+    });
+
+  const validNodeIds = new Set(migratedNodes.map((n) => n.id));
+  const upgrades: UpgradeId[] = Array.isArray(s.upgrades) ? s.upgrades : [];
+  const hasBulk = upgrades.includes('BULK_FREIGHT');
+
+  const migratedEdges: Edge[] = s.edges
+    .filter(
+      (e) =>
+        validNodeIds.has(e.fromId) &&
+        validNodeIds.has(e.toId) &&
+        Boolean(RESOURCES[e.resource])
+    )
+    .map((e) => ({
+      ...e,
+      priority: (e.priority ?? 2) as EdgePriority,
+      capacityPerSec: e.capacityPerSec || getEdgeCapacity(e.level ?? 1, hasBulk),
+    }));
+
+  const nextId = typeof s.nextId === 'number' ? s.nextId : 100;
+
+  // Infer unlocked tech stages for legacy saves so players never lose access to stations they already built
+  const techSet = new Set<TechStageId>(
+    Array.isArray(s.unlockedTechs) ? s.unlockedTechs : []
+  );
+  for (const n of migratedNodes) {
+    const req = BLUEPRINTS[n.blueprintId]?.requiredTech;
+    if (req) techSet.add(req);
+  }
+  // Ensure prerequisite chain is complete if a higher tech was inferred
+  const orderedIds: TechStageId[] = [
+    'TECH_SILICON',
+    'TECH_POLYMER',
+    'TECH_COMPUTERS',
+    'TECH_QUANT_AI',
+    'TECH_DATACENTER',
+  ];
+  let highestIdx = -1;
+  orderedIds.forEach((id, idx) => {
+    if (techSet.has(id)) highestIdx = idx;
+  });
+  for (let i = 0; i <= highestIdx; i++) techSet.add(orderedIds[i]);
+  const unlockedTechs = Array.from(techSet);
+
+  const migrated: SimState = {
+    version: SIM_VERSION,
+    tick: s.tick ?? 0,
+    simTimeSec: s.simTimeSec ?? 0,
+    speed: s.speed ?? 1,
+    cash: typeof s.cash === 'number' ? s.cash : 480,
+    debt: typeof s.debt === 'number' ? s.debt : 0,
+    netCashPerSec: s.netCashPerSec ?? 0,
+    activeAiTier: s.activeAiTier ?? 0,
+    floorsUnlocked,
+    yardExpansions,
+    unlockedSlots: Array.from(unlockedSlots),
+    unlockedTechs,
+    nodes: migratedNodes,
+    edges: migratedEdges,
+    market: mergedMarket,
+    activeShock: s.activeShock && RESOURCES[s.activeShock.resource] ? s.activeShock : null,
+    upcomingShock:
+      s.upcomingShock && RESOURCES[s.upcomingShock.resource]
+        ? s.upcomingShock
+        : rollShock(nextId, unlockedTechs),
+    nextShockInSec: s.nextShockInSec ?? 22,
+    contracts: Array.isArray(s.contracts)
+      ? s.contracts.filter((c) => Boolean(RESOURCES[c.resource]))
+      : [],
+    nextContractInSec: s.nextContractInSec ?? 12,
+    upgrades,
+    completedMilestones: Array.isArray(s.completedMilestones) ? s.completedMilestones : [],
+    telemetry:
+      Array.isArray(s.telemetry) && s.telemetry.length > 0
+        ? s.telemetry
+        : [{ timeSec: 0, cash: s.cash ?? 480, netPerSec: 0 }],
+    stats: {
+      sessionStartMs: s.stats?.sessionStartMs ?? Date.now(),
+      elapsedSimSec: s.stats?.elapsedSimSec ?? 0,
+      peakCashPerSec: s.stats?.peakCashPerSec ?? 0,
+      peakCash: s.stats?.peakCash ?? (s.cash ?? 480),
+      contractsCompleted: s.stats?.contractsCompleted ?? 0,
+      contractsFailed: s.stats?.contractsFailed ?? 0,
+      totalRevenue: s.stats?.totalRevenue ?? 0,
+      totalExpenses: s.stats?.totalExpenses ?? 0,
+      nodesBuilt: s.stats?.nodesBuilt ?? migratedNodes.length,
+    },
+    logs: Array.isArray(s.logs) ? s.logs : [],
+    nextId: nextId + 1,
+  };
+
+  return syncAutoRoutes(migrated);
+}
+
+export function createInitialState(): SimState {
+  const market = createInitialMarket(RESOURCES);
+
+  const nOre: NodeInstance = {
+    id: 'N1',
+    blueprintId: 'IMP_ORE',
+    label: 'Ore Loading Dock',
+    slotId: 'Y1',
+    floor: 0,
+    x: 0,
+    y: 0,
+    level: 1,
+    inventory: { ORE: 6 },
+    progress: 0,
+    rules: defaultRules(),
+    status: 'OPTIMAL',
+    statusDetail: 'Importing',
+    utilization: 1,
+    netCashPerSec: 0,
+    lastFlowRate: 0,
+  };
+
+  const nEnergy: NodeInstance = {
+    id: 'N2',
+    blueprintId: 'IMP_ENERGY',
+    label: 'Grid Power Sub',
+    slotId: 'Y2',
+    floor: 0,
+    x: 0,
+    y: 1,
+    level: 1,
+    inventory: { ENERGY: 6 },
+    progress: 0,
+    rules: defaultRules(),
+    status: 'OPTIMAL',
+    statusDetail: 'Importing',
+    utilization: 1,
+    netCashPerSec: 0,
+    lastFlowRate: 0,
+  };
+
+  const nSmelter: NodeInstance = {
+    id: 'N3',
+    blueprintId: 'PROC_SMELTER',
+    label: 'Alloy Forge Suite',
+    slotId: 'F1_R1',
+    floor: 1,
+    x: 1,
+    y: 0,
+    level: 1,
+    inventory: { ORE: 4, ENERGY: 2, ALLOY: 1 },
+    progress: 0,
+    rules: defaultRules(),
+    status: 'OPTIMAL',
+    statusDetail: 'Crafting',
+    utilization: 1,
+    netCashPerSec: 0,
+    lastFlowRate: 0,
+  };
+
+  const nSeller: NodeInstance = {
+    id: 'N4',
+    blueprintId: 'SELL_ALLOY',
+    label: 'Alloy Sales Suite',
+    slotId: 'F1_R2',
+    floor: 1,
+    x: 2,
+    y: 0,
+    level: 1,
+    inventory: { ALLOY: 1 },
+    progress: 0,
+    rules: defaultRules(),
+    status: 'OPTIMAL',
+    statusDetail: 'Selling',
+    utilization: 1,
+    netCashPerSec: 0,
+    lastFlowRate: 0,
+  };
+
+  const edges: Edge[] = [
+    {
+      id: 'E1',
+      fromId: 'N1',
+      toId: 'N3',
+      resource: 'ORE',
+      capacityPerSec: getEdgeCapacity(1),
+      level: 1,
+      priority: 2,
+      currentFlowPerSec: 0,
+      congested: false,
+    },
+    {
+      id: 'E2',
+      fromId: 'N2',
+      toId: 'N3',
+      resource: 'ENERGY',
+      capacityPerSec: getEdgeCapacity(1),
+      level: 1,
+      priority: 2,
+      currentFlowPerSec: 0,
+      congested: false,
+    },
+    {
+      id: 'E3',
+      fromId: 'N3',
+      toId: 'N4',
+      resource: 'ALLOY',
+      capacityPerSec: getEdgeCapacity(1),
+      level: 1,
+      priority: 2,
+      currentFlowPerSec: 0,
+      congested: false,
+    },
+  ];
+
+  const state: SimState = {
+    version: SIM_VERSION,
+    tick: 0,
+    simTimeSec: 0,
+    speed: 1,
+    cash: 520,
+    debt: 0,
+    netCashPerSec: 0,
+    activeAiTier: 0,
+    floorsUnlocked: 1,
+    yardExpansions: 1,
+    unlockedSlots: ['Y1', 'Y2', 'Y3', 'F1_R1', 'F1_R2', 'F1_R3'],
+    unlockedTechs: [],
+    nodes: [nOre, nEnergy, nSmelter, nSeller],
+    edges,
+    market,
+    activeShock: null,
+    upcomingShock: rollShock(19, []),
+    nextShockInSec: 22,
+    contracts: [],
+    nextContractInSec: 12,
+    upgrades: [],
+    completedMilestones: [],
+    telemetry: [{ timeSec: 0, cash: 520, netPerSec: 0 }],
+    stats: {
+      sessionStartMs: Date.now(),
+      elapsedSimSec: 0,
+      peakCashPerSec: 0,
+      peakCash: 520,
+      contractsCompleted: 0,
+      contractsFailed: 0,
+      totalRevenue: 0,
+      totalExpenses: 0,
+      nodesBuilt: 4,
+    },
+    logs: [],
+    nextId: 25,
+  };
+
+  state.contracts.push(spawnContract(state));
+  state.contracts.push(spawnContract(state));
+  addLog(
+    state,
+    'PAW STREET TOWER OPEN! Click Room 103 or Lot 03 to build, or upgrade rooms to hire more cats!',
+    'info'
+  );
+
+  return state;
+}
+
+export function stepSimulation(prev: SimState, dtSec: number): SimState {
+  const state: SimState = {
+    ...prev,
+    tick: prev.tick + 1,
+    simTimeSec: prev.simTimeSec + dtSec,
+    unlockedSlots: [...prev.unlockedSlots],
+    unlockedTechs: [...(prev.unlockedTechs ?? [])],
+    nodes: prev.nodes.map((n) => ({
+      ...n,
+      inventory: { ...n.inventory },
+      rules: { ...n.rules },
+      moving: n.moving ? { ...n.moving } : null,
+    })),
+    edges: prev.edges.map((e) => ({ ...e })),
+    market: Object.fromEntries(
+      Object.entries(prev.market).map(([k, v]) => [k, { ...v, history: [...v.history] }])
+    ) as SimState['market'],
+    activeShock: prev.activeShock ? { ...prev.activeShock } : null,
+    upcomingShock: prev.upcomingShock ? { ...prev.upcomingShock } : null,
+    contracts: prev.contracts.map((c) => ({ ...c })),
+    upgrades: [...prev.upgrades],
+    completedMilestones: [...prev.completedMilestones],
+    telemetry: [...prev.telemetry],
+    stats: { ...prev.stats, elapsedSimSec: prev.stats.elapsedSimSec + dtSec },
+    logs: [...prev.logs],
+  };
+
+  const nodeMap = new Map<string, NodeInstance>();
+  for (const n of state.nodes) nodeMap.set(n.id, n);
+
+  const algoMult = hasUpgrade(state, 'ALGO_TRADING') ? 0.6 : 1;
+  const leanMult =
+    (hasUpgrade(state, 'LEAN_OPS') ? 0.72 : 1) *
+    (hasUpgrade(state, 'OFFICE_WING_1') ? 0.9 : 1);
+  const wingSpeed = hasUpgrade(state, 'OFFICE_WING_2') ? 1.15 : 1;
+
+  let tickCashDelta = 0;
+
+  // 1. Market Shocks
+  if (state.activeShock) {
+    state.activeShock.remainingSec -= dtSec;
+    if (state.activeShock.remainingSec <= 0) {
+      addLog(state, `MARKET CALMED: ${state.activeShock.title} ended.`, 'info');
+      state.activeShock = null;
+      state.upcomingShock = rollShock(state.nextId++, state.unlockedTechs);
+      state.nextShockInSec = 26 + Math.random() * 20;
+    }
+  } else {
+    state.nextShockInSec -= dtSec;
+    if (state.nextShockInSec <= 0) {
+      const next = state.upcomingShock ?? rollShock(state.nextId++, state.unlockedTechs);
+      state.activeShock = next;
+      state.upcomingShock = null;
+      addLog(state, `SHOCK: ${next.title} — ${next.description}`, 'warn');
+      simAudio.shock();
+    }
+  }
+
+  // 2. Market step
+  const recordHistory = state.tick % 10 === 0;
+  stepMarket(state.market, RESOURCES, state.activeShock, dtSec, recordHistory);
+
+  // 2.5. Advance any active Room Moves (cats carrying boxes between rooms!)
+  let anyMoveFinished = false;
+  for (const node of state.nodes) {
+    if (!node.moving) continue;
+    node.moving.progress += dtSec / Math.max(0.5, node.moving.durationSec);
+    node.status = 'MOVING';
+    const pct = Math.min(99, Math.round(node.moving.progress * 100));
+    const destLabel = getSlotMeta(node.moving.toSlotId)?.label ?? node.moving.toSlotId;
+    node.statusDetail = `Moving to ${destLabel} (${pct}%)`;
+    node.utilization = node.utilization * 0.85;
+    node.netCashPerSec = node.netCashPerSec * 0.85;
+    node.lastFlowRate = 0;
+
+    if (node.moving.progress >= 1) {
+      node.moving = null;
+      node.status = 'IDLE';
+      node.statusDetail = 'Unpacked!';
+      anyMoveFinished = true;
+      addLog(state, `${node.label} finished moving into ${destLabel}!`, 'good');
+      simAudio.place();
+    }
+  }
+
+  // 3. Edges by Priority (skip edges connected to currently moving nodes)
+  const sortedEdges = [...state.edges].sort((a, b) => (b.priority ?? 2) - (a.priority ?? 2));
+  for (const edge of sortedEdges) {
+    const from = nodeMap.get(edge.fromId);
+    const to = nodeMap.get(edge.toId);
+    if (!from || !to) continue;
+    if (from.moving || to.moving) {
+      edge.currentFlowPerSec = 0;
+      edge.congested = false;
+      continue;
+    }
+
+    const avail = from.inventory[edge.resource] ?? 0;
+    const toCap = getNodeStorageCap(to);
+    const toCurrent = to.inventory[edge.resource] ?? 0;
+    const space = Math.max(0, toCap - toCurrent);
+    const maxTransfer = edge.capacityPerSec * dtSec;
+
+    const moved = Math.min(avail, space, maxTransfer);
+    if (moved > 0.0001) {
+      from.inventory[edge.resource] = avail - moved;
+      to.inventory[edge.resource] = toCurrent + moved;
+    }
+    edge.currentFlowPerSec = moved / dtSec;
+    edge.congested =
+      avail > maxTransfer * 1.2 && space > maxTransfer * 0.5 && moved >= maxTransfer * 0.98;
+  }
+
+  // 4. AI Hubs first
+  let highestAiTier: 0 | 1 | 2 = 0;
+  for (const node of state.nodes) {
+    const bp = BLUEPRINTS[node.blueprintId];
+    if (!bp || bp.kind !== 'AI_HUB' || !bp.resource || !bp.aiTier) continue;
+    if (node.moving) continue;
+    let nodeCashDelta = 0;
+
+    if (!node.rules.enabled) {
+      node.status = 'RULE_PAUSED';
+      node.statusDetail = 'AI Offline';
+      node.utilization = node.utilization * 0.8;
+      node.netCashPerSec = node.netCashPerSec * 0.8;
+      continue;
+    }
+
+    const fuelDuration = (bp.aiFuelDurationSec ?? 20) * (1 + (node.level - 1) * 0.35);
+    if (node.progress <= 0.001) {
+      const availFuel = node.inventory[bp.resource] ?? 0;
+      if (availFuel >= 0.999) {
+        node.inventory[bp.resource] = Math.max(0, availFuel - 1);
+        node.progress = 1;
+      }
+    }
+
+    if (node.progress > 0.001) {
+      const opCost = (bp.operatingCostPerSec ?? 2) * leanMult * dtSec;
+      state.cash -= opCost;
+      state.stats.totalExpenses += opCost;
+      nodeCashDelta -= opCost;
+      node.progress = Math.max(0, node.progress - dtSec / fuelDuration);
+      if (bp.aiTier > highestAiTier) highestAiTier = bp.aiTier;
+      node.status = 'OPTIMAL';
+      node.statusDetail =
+        bp.aiTier === 2
+          ? `Oracle AI Active (${Math.round(node.progress * 100)}%)`
+          : `Quant AI Active (${Math.round(node.progress * 100)}%)`;
+      node.utilization = node.utilization * 0.85 + 0.15;
+    } else {
+      node.status = 'STARVED_INPUT';
+      node.statusDetail = `Needs 1 ${RESOURCES[bp.resource].short}`;
+      node.utilization = node.utilization * 0.85;
+    }
+
+    node.netCashPerSec = node.netCashPerSec * 0.85 + (nodeCashDelta / dtSec) * 0.15;
+    tickCashDelta += nodeCashDelta;
+  }
+  state.activeAiTier = highestAiTier;
+
+  if (state.tick % 5 === 0) {
+    runPredictiveAiAutopilot(state);
+  }
+
+  // 5. All other stations
+  for (const node of state.nodes) {
+    const bp = BLUEPRINTS[node.blueprintId];
+    if (!bp || bp.kind === 'AI_HUB') continue;
+    if (node.moving) continue;
+    const cap = getNodeStorageCap(node);
+    let nodeCashDelta = 0;
+    let instantUtil = 0;
+
+    if (!node.rules.enabled) {
+      node.status = 'RULE_PAUSED';
+      node.statusDetail = 'Cats on Break';
+      node.utilization = node.utilization * 0.8;
+      node.netCashPerSec = node.netCashPerSec * 0.8;
+      node.lastFlowRate = 0;
+      continue;
+    }
+
+    if (bp.kind === 'IMPORTER' && bp.resource && bp.baseRate) {
+      const res = bp.resource;
+      const spot = state.market[res].price;
+      const cur = node.inventory[res] ?? 0;
+      const space = Math.max(0, cap - cur);
+      const rate = bp.baseRate * (1 + (node.level - 1) * 0.45);
+      const wantQty = Math.min(space, rate * dtSec);
+
+      if (node.rules.maxBuyPrice !== null && spot > node.rules.maxBuyPrice) {
+        node.status = 'RULE_PAUSED';
+        node.statusDetail = `Spot $${spot.toFixed(2)} > Max $${node.rules.maxBuyPrice.toFixed(2)}`;
+      } else if (space <= 0.05) {
+        node.status = 'BLOCKED_OUTPUT';
+        node.statusDetail = 'Silo Full';
+      } else {
+        const affordableQty = state.cash > 0 ? state.cash / Math.max(0.01, spot) : 0;
+        const bought = Math.min(wantQty, affordableQty);
+        if (bought <= 0.0001) {
+          node.status = 'NO_CASH';
+          node.statusDetail = 'Need Cash';
+        } else {
+          const cost = bought * spot;
+          state.cash -= cost;
+          state.stats.totalExpenses += cost;
+          nodeCashDelta -= cost;
+          node.inventory[res] = cur + bought;
+          applyMarketTradeImpact(state.market, RESOURCES, res, bought * algoMult);
+          instantUtil = bought / (rate * dtSec);
+          node.lastFlowRate = bought / dtSec;
+          node.status = instantUtil < 0.85 ? 'NO_CASH' : 'OPTIMAL';
+          node.statusDetail = `Buying @ $${spot.toFixed(2)}`;
+        }
+      }
+    } else if (bp.kind === 'GENERATOR' && bp.resource && bp.baseRate) {
+      const res = bp.resource;
+      const cur = node.inventory[res] ?? 0;
+      const space = Math.max(0, cap - cur);
+      const rate = bp.baseRate * (1 + (node.level - 1) * 0.5);
+      const genQty = Math.min(space, rate * dtSec);
+
+      if (space <= 0.05) {
+        node.status = 'BLOCKED_OUTPUT';
+        node.statusDetail = 'Power Full';
+      } else {
+        const opCost =
+          (bp.operatingCostPerSec ?? 1.5) *
+          (1 + (node.level - 1) * 0.3) *
+          leanMult *
+          dtSec;
+        state.cash -= opCost;
+        state.stats.totalExpenses += opCost;
+        nodeCashDelta -= opCost;
+        node.inventory[res] = cur + genQty;
+        instantUtil = genQty / (rate * dtSec);
+        node.lastFlowRate = genQty / dtSec;
+        node.status = 'OPTIMAL';
+        node.statusDetail = `Powering ${rate.toFixed(1)}/s`;
+      }
+    } else if (bp.kind === 'PROCESSOR' && bp.recipe) {
+      const recipe = bp.recipe;
+      const oc = Math.max(1, Math.min(2, node.rules.overclock ?? 1));
+      const speedMult = (1 + (node.level - 1) * 0.45) * oc * wingSpeed;
+      const effectiveCycle = recipe.cycleSeconds / speedMult;
+      const margin = computeProcessorUnitMargin(node, state);
+
+      if (node.rules.minMargin !== null && margin < node.rules.minMargin) {
+        node.status = 'RULE_PAUSED';
+        node.statusDetail = `Margin $${margin.toFixed(1)} < $${node.rules.minMargin.toFixed(1)}`;
+      } else {
+        const outCur = node.inventory[recipe.output] ?? 0;
+        if (outCur + recipe.outputQty > cap + 0.001) {
+          node.status = 'BLOCKED_OUTPUT';
+          node.statusDetail = `${RESOURCES[recipe.output].short} Full`;
+        } else {
+          let missingInput: ResourceId | null = null;
+          for (const [resId, reqQty] of Object.entries(recipe.inputs)) {
+            const r = resId as ResourceId;
+            if ((node.inventory[r] ?? 0) < (reqQty ?? 0)) {
+              missingInput = r;
+              break;
+            }
+          }
+
+          if (missingInput) {
+            node.status = 'STARVED_INPUT';
+            node.statusDetail = `Need ${RESOURCES[missingInput].short}`;
+          } else {
+            const overhead =
+              recipe.operatingCostPerSec *
+              (1 + (node.level - 1) * 0.25) *
+              oc *
+              oc *
+              leanMult *
+              dtSec;
+            state.cash -= overhead;
+            state.stats.totalExpenses += overhead;
+            nodeCashDelta -= overhead;
+
+            node.progress += dtSec / effectiveCycle;
+            instantUtil = 1;
+            if (node.progress >= 1) {
+              node.progress -= 1;
+              for (const [resId, reqQty] of Object.entries(recipe.inputs)) {
+                const r = resId as ResourceId;
+                node.inventory[r] = Math.max(0, (node.inventory[r] ?? 0) - (reqQty ?? 0));
+              }
+              node.inventory[recipe.output] = outCur + recipe.outputQty;
+            }
+            node.lastFlowRate = recipe.outputQty / effectiveCycle;
+            node.status = 'OPTIMAL';
+            const ocTag = oc > 1.01 ? ` ${Math.round(oc * 100)}%` : '';
+            node.statusDetail = `Margin ${margin >= 0 ? '+' : ''}$${margin.toFixed(1)}/u${ocTag}`;
+          }
+        }
+      }
+    } else if (bp.kind === 'WAREHOUSE') {
+      let totalStored = 0;
+      for (const qty of Object.values(node.inventory)) {
+        totalStored += qty ?? 0;
+      }
+      const fee = totalStored * (bp.holdingFeePerUnitSec ?? 0.014) * leanMult * dtSec;
+      if (fee > 0) {
+        state.cash -= fee;
+        state.stats.totalExpenses += fee;
+        nodeCashDelta -= fee;
+      }
+      instantUtil = Math.min(1, totalStored / cap);
+      node.status = totalStored > 0.1 ? 'OPTIMAL' : 'IDLE';
+      const storedTag = node.storedResource ? RESOURCES[node.storedResource].short : 'UNSET';
+      node.statusDetail = !node.storedResource
+        ? 'Pick Stored Item'
+        : totalStored > 0.1
+        ? `${storedTag}: ${totalStored.toFixed(0)}/${cap}u`
+        : `${storedTag} Buffer Ready`;
+    } else if (bp.kind === 'SELLER' && bp.resource && bp.baseRate) {
+      const res = bp.resource;
+      const cur = node.inventory[res] ?? 0;
+      const rate = bp.baseRate * (1 + (node.level - 1) * 0.45) * wingSpeed;
+      const maxSell = Math.min(cur, rate * dtSec);
+
+      if (cur <= 0.001) {
+        node.status = 'STARVED_INPUT';
+        node.statusDetail = `Awaiting ${RESOURCES[res].short}`;
+      } else {
+        let soldQty = 0;
+        let revenue = 0;
+        let soldToContract = false;
+
+        if (node.rules.contractPriority) {
+          const activeContract = state.contracts.find(
+            (c) => c.accepted && c.resource === res && c.deliveredQty < c.requiredQty
+          );
+          if (activeContract) {
+            const needed = activeContract.requiredQty - activeContract.deliveredQty;
+            const deliver = Math.min(maxSell, needed);
+            if (deliver > 0.0001) {
+              activeContract.deliveredQty += deliver;
+              node.inventory[res] = cur - deliver;
+              const rev = deliver * activeContract.pricePerUnit;
+              revenue += rev;
+              soldQty += deliver;
+              soldToContract = true;
+
+              if (activeContract.deliveredQty >= activeContract.requiredQty - 0.001) {
+                revenue += activeContract.bonusCash;
+                state.stats.contractsCompleted += 1;
+                addLog(
+                  state,
+                  `CONTRACT DONE (${activeContract.client}): +$${activeContract.bonusCash}!`,
+                  'good'
+                );
+                simAudio.contractDone();
+                state.contracts = state.contracts.filter((c) => c.id !== activeContract.id);
+              }
+            }
+          }
+        }
+
+        const remMax = maxSell - soldQty;
+        const spot = state.market[res].price;
+        if (remMax > 0.0001) {
+          if (node.rules.minSellPrice !== null && spot < node.rules.minSellPrice) {
+            if (!soldToContract) {
+              node.status = 'RULE_PAUSED';
+              node.statusDetail = `Hold < $${node.rules.minSellPrice.toFixed(1)}`;
+            }
+          } else {
+            node.inventory[res] = Math.max(0, (node.inventory[res] ?? 0) - remMax);
+            revenue += remMax * spot;
+            soldQty += remMax;
+            applyMarketTradeImpact(state.market, RESOURCES, res, -remMax * algoMult);
+          }
+        }
+
+        if (soldQty > 0.0001) {
+          state.cash += revenue;
+          state.stats.totalRevenue += revenue;
+          nodeCashDelta += revenue;
+          instantUtil = soldQty / (rate * dtSec);
+          node.lastFlowRate = soldQty / dtSec;
+          node.status = 'OPTIMAL';
+          node.statusDetail = soldToContract
+            ? `Shipping Contract`
+            : `Selling @ $${spot.toFixed(1)}`;
+        }
+      }
+    }
+
+    node.utilization = node.utilization * 0.85 + instantUtil * 0.15;
+    node.netCashPerSec = node.netCashPerSec * 0.85 + (nodeCashDelta / dtSec) * 0.15;
+    tickCashDelta += nodeCashDelta;
+  }
+
+  // 6. Debt interest
+  if (state.debt > 0) {
+    const rate = hasUpgrade(state, 'CREDIT_PRIME') ? 0.0015 : 0.003;
+    const interest = state.debt * rate * dtSec;
+    state.cash -= interest;
+    state.stats.totalExpenses += interest;
+    tickCashDelta -= interest;
+  }
+
+  // 7. Contracts
+  const expiredIds: string[] = [];
+  for (const c of state.contracts) {
+    c.remainingSec -= dtSec;
+    if (c.remainingSec <= 0) {
+      expiredIds.push(c.id);
+      if (c.accepted) {
+        state.cash -= c.penaltyCash;
+        state.stats.totalExpenses += c.penaltyCash;
+        state.stats.contractsFailed += 1;
+        tickCashDelta -= c.penaltyCash;
+        addLog(state, `CONTRACT MISSED (${c.client}): -$${c.penaltyCash}!`, 'bad');
+        simAudio.warn();
+      }
+    }
+  }
+  if (expiredIds.length > 0) {
+    state.contracts = state.contracts.filter((c) => !expiredIds.includes(c.id));
+  }
+
+  state.nextContractInSec -= dtSec;
+  if (state.nextContractInSec <= 0) {
+    if (state.contracts.length < 4) {
+      state.contracts.push(spawnContract(state));
+    }
+    state.nextContractInSec = 16 + Math.random() * 14;
+  }
+
+  // 8. Telemetry & Milestones
+  state.netCashPerSec = state.netCashPerSec * 0.88 + (tickCashDelta / dtSec) * 0.12;
+  if (state.netCashPerSec > state.stats.peakCashPerSec) {
+    state.stats.peakCashPerSec = state.netCashPerSec;
+  }
+  if (state.cash > state.stats.peakCash) {
+    state.stats.peakCash = state.cash;
+  }
+
+  if (state.tick % 10 === 0) {
+    for (const m of MILESTONES) {
+      if (!state.completedMilestones.includes(m.id) && m.check(state)) {
+        state.completedMilestones.push(m.id);
+        state.cash += m.rewardCash;
+        state.stats.totalRevenue += m.rewardCash;
+        addLog(state, `MILESTONE: ${m.title} — +$${m.rewardCash}!`, 'good');
+        simAudio.contractDone();
+      }
+    }
+
+    state.telemetry.push({
+      timeSec: Math.round(state.simTimeSec),
+      cash: Number(state.cash.toFixed(2)),
+      netPerSec: Number(state.netCashPerSec.toFixed(2)),
+    });
+    if (state.telemetry.length > 90) {
+      state.telemetry.shift();
+    }
+  }
+
+  return anyMoveFinished ? syncAutoRoutes(state) : state;
+}
+
+// --- Building & Station Mutation Helpers ---
+
+export function unlockBuildingSlot(state: SimState, slotId: string): SimState {
+  if (state.unlockedSlots.includes(slotId)) return state;
+  const meta = getSlotMeta(slotId);
+  if (!meta) return state;
+  if (meta.floor > state.floorsUnlocked) return state;
+  const cost = getSlotUnlockCost(slotId, state);
+  if (state.cash < cost) {
+    simAudio.warn();
+    return state;
+  }
+  simAudio.contractDone();
+  return {
+    ...state,
+    cash: state.cash - cost,
+    unlockedSlots: [...state.unlockedSlots, slotId],
+    stats: {
+      ...state.stats,
+      totalExpenses: state.stats.totalExpenses + cost,
+    },
+    logs: [
+      {
+        id: state.nextId,
+        timeSec: Math.floor(state.simTimeSec),
+        text: `RENOVATED ${meta.zone === 'OUTDOOR' ? 'YARD ' : 'ROOM '}${meta.label}! Ready for cats.`,
+        tone: 'good' as const,
+      },
+      ...state.logs,
+    ].slice(0, 36),
+    nextId: state.nextId + 1,
+  };
+}
+
+export function buyYardExpansion(state: SimState): SimState {
+  if (state.yardExpansions >= MAX_YARD_EXPANSIONS) return state;
+  if (state.cash < YARD_EXPANSION_COST) {
+    simAudio.warn();
+    return state;
+  }
+  simAudio.contractDone();
+  return {
+    ...state,
+    cash: state.cash - YARD_EXPANSION_COST,
+    yardExpansions: 2,
+    unlockedSlots: Array.from(new Set([...state.unlockedSlots, 'Y7', 'Y8'])),
+    stats: {
+      ...state.stats,
+      totalExpenses: state.stats.totalExpenses + YARD_EXPANSION_COST,
+    },
+    logs: [
+      {
+        id: state.nextId,
+        timeSec: Math.floor(state.simTimeSec),
+        text: 'WEST YARD EXPANDED! Lots 07–12 added (Lots 07 & 08 paved and ready)!',
+        tone: 'good' as const,
+      },
+      ...state.logs,
+    ].slice(0, 36),
+    nextId: state.nextId + 1,
+  };
+}
+
+export function buyNewFloor(state: SimState): SimState {
+  if (state.floorsUnlocked >= MAX_FLOORS) return state;
+  const cost = getNextFloorCost(state.floorsUnlocked);
+  if (state.cash < cost) {
+    simAudio.warn();
+    return state;
+  }
+  const nextFloor = state.floorsUnlocked + 1;
+  const firstRoom = `F${nextFloor}_R1`;
+  const secondRoom = `F${nextFloor}_R2`;
+  simAudio.contractDone();
+  return {
+    ...state,
+    cash: state.cash - cost,
+    floorsUnlocked: nextFloor,
+    unlockedSlots: Array.from(new Set([...state.unlockedSlots, firstRoom, secondRoom])),
+    stats: {
+      ...state.stats,
+      totalExpenses: state.stats.totalExpenses + cost,
+    },
+    logs: [
+      {
+        id: state.nextId,
+        timeSec: Math.floor(state.simTimeSec),
+        text: `CONSTRUCTED FLOOR ${nextFloor}! Rooms ${nextFloor}01 & ${nextFloor}02 open + Elevator extended!`,
+        tone: 'good' as const,
+      },
+      ...state.logs,
+    ].slice(0, 36),
+    nextId: state.nextId + 1,
+  };
+}
+
+export function buildNodeInSlot(
+  state: SimState,
+  blueprintId: string,
+  slotId: string
+): SimState {
+  const bp = BLUEPRINTS[blueprintId];
+  const meta = getSlotMeta(slotId);
+  if (!bp || !meta) return state;
+  if (!state.unlockedSlots.includes(slotId)) {
+    simAudio.warn();
+    return state;
+  }
+  // Ensure slot isn't occupied
+  if (state.nodes.some((n) => n.slotId === slotId)) {
+    simAudio.warn();
+    return state;
+  }
+  if (state.cash < bp.buildCost) {
+    simAudio.warn();
+    return state;
+  }
+  const rules = defaultRules();
+  if ((bp.kind === 'IMPORTER' || bp.kind === 'SELLER') && state.activeAiTier > 0) {
+    rules.aiManaged = true;
+  }
+  const newNode: NodeInstance = {
+    id: `N${state.nextId}`,
+    blueprintId,
+    label: bp.name,
+    slotId,
+    floor: meta.floor,
+    x: meta.index,
+    y: meta.floor,
+    level: 1,
+    storedResource: bp.kind === 'WAREHOUSE' ? 'ALLOY' : undefined,
+    inventory: {},
+    progress: 0,
+    rules,
+    status: 'IDLE',
+    statusDetail: 'Ready',
+    utilization: 0,
+    netCashPerSec: 0,
+    lastFlowRate: 0,
+  };
+  simAudio.place();
+  return syncAutoRoutes({
+    ...state,
+    cash: state.cash - bp.buildCost,
+    nextId: state.nextId + 1,
+    nodes: [...state.nodes, newNode],
+    stats: {
+      ...state.stats,
+      nodesBuilt: state.stats.nodesBuilt + 1,
+      totalExpenses: state.stats.totalExpenses + bp.buildCost,
+    },
+  });
+}
+
+export function setWarehouseResource(
+  state: SimState,
+  nodeId: string,
+  resource: ResourceId
+): SimState {
+  simAudio.click();
+  const next: SimState = {
+    ...state,
+    nodes: state.nodes.map((n) =>
+      n.id === nodeId ? { ...n, storedResource: resource } : n
+    ),
+  };
+  return syncAutoRoutes(next);
+}
+
+/**
+ * Free room move or swap!
+ * - Moving to an empty unlocked slot of the same zone packs up the room and walks cats there.
+ * - Moving to an occupied slot of the same zone makes BOTH teams pack up and swap rooms!
+ * - Both rooms stay non-operational while moving.
+ */
+export function moveOrSwapNode(
+  state: SimState,
+  nodeId: string,
+  targetSlotId: string
+): SimState {
+  const node = state.nodes.find((n) => n.id === nodeId);
+  if (!node || node.moving) return state;
+  if (node.slotId === targetSlotId) return state;
+  if (!state.unlockedSlots.includes(targetSlotId)) {
+    simAudio.warn();
+    return state;
+  }
+
+  const bp = BLUEPRINTS[node.blueprintId];
+  const fromMeta = getSlotMeta(node.slotId);
+  const toMeta = getSlotMeta(targetSlotId);
+  if (!bp || !fromMeta || !toMeta) return state;
+
+  // Keep Indoor desks inside rooms and Outdoor silos/reactors in the yard (zone === 'BOTH' fits anywhere!)
+  if (bp.zone !== 'BOTH' && bp.zone !== toMeta.zone) {
+    simAudio.warn();
+    return state;
+  }
+
+  const occupant = state.nodes.find((n) => n.slotId === targetSlotId);
+  if (occupant?.moving) {
+    simAudio.warn();
+    return state;
+  }
+  if (occupant) {
+    const occBp = BLUEPRINTS[occupant.blueprintId];
+    if (occBp && occBp.zone !== 'BOTH' && occBp.zone !== fromMeta.zone) {
+      simAudio.warn();
+      return state;
+    }
+  }
+
+  const crossFloor = fromMeta.floor !== toMeta.floor;
+  const durationSec = crossFloor ? 6.0 : 4.2;
+  const origSlotId = node.slotId;
+
+  simAudio.click();
+
+  const updatedNodes = state.nodes.map((n) => {
+    if (n.id === node.id) {
+      return {
+        ...n,
+        slotId: targetSlotId,
+        floor: toMeta.floor,
+        x: toMeta.index,
+        y: toMeta.floor,
+        status: 'MOVING' as const,
+        statusDetail: `Moving to ${toMeta.label} (0%)`,
+        moving: {
+          fromSlotId: origSlotId,
+          toSlotId: targetSlotId,
+          progress: 0,
+          durationSec,
+        },
+      };
+    }
+    if (occupant && n.id === occupant.id) {
+      return {
+        ...n,
+        slotId: origSlotId,
+        floor: fromMeta.floor,
+        x: fromMeta.index,
+        y: fromMeta.floor,
+        status: 'MOVING' as const,
+        statusDetail: `Moving to ${fromMeta.label} (0%)`,
+        moving: {
+          fromSlotId: targetSlotId,
+          toSlotId: origSlotId,
+          progress: 0,
+          durationSec,
+        },
+      };
+    }
+    return n;
+  });
+
+  const logText = occupant
+    ? `SWAPPING ROOMS: ${node.label} (${fromMeta.label}) ↔ ${occupant.label} (${toMeta.label})!`
+    : `MOVING: ${node.label} packing up from ${fromMeta.label} → ${toMeta.label}!`;
+
+  return syncAutoRoutes({
+    ...state,
+    nodes: updatedNodes,
+    logs: [
+      {
+        id: state.nextId,
+        timeSec: Math.floor(state.simTimeSec),
+        text: logText,
+        tone: 'info' as const,
+      },
+      ...state.logs,
+    ].slice(0, 36),
+    nextId: state.nextId + 1,
+  });
+}
+
+export function setAllTradingDesksAi(state: SimState, enabled: boolean): SimState {
+  simAudio.click();
+  return {
+    ...state,
+    nodes: state.nodes.map((n) => {
+      const bp = BLUEPRINTS[n.blueprintId];
+      if (!bp || (bp.kind !== 'IMPORTER' && bp.kind !== 'SELLER')) return n;
+      return {
+        ...n,
+        rules: {
+          ...n.rules,
+          aiManaged: enabled,
+        },
+        aiNote: enabled ? n.aiNote : undefined,
+      };
+    }),
+  };
+}
+
+export function upgradeNode(state: SimState, nodeId: string): SimState {
+  const node = state.nodes.find((n) => n.id === nodeId);
+  if (!node) return state;
+  const cost = getNodeUpgradeCost(node);
+  if (state.cash < cost) {
+    simAudio.warn();
+    return state;
+  }
+  simAudio.upgrade();
+  return {
+    ...state,
+    cash: state.cash - cost,
+    nodes: state.nodes.map((n) => (n.id === nodeId ? { ...n, level: n.level + 1 } : n)),
+    stats: {
+      ...state.stats,
+      totalExpenses: state.stats.totalExpenses + cost,
+    },
+  };
+}
+
+export function deleteNode(state: SimState, nodeId: string): SimState {
+  const node = state.nodes.find((n) => n.id === nodeId);
+  if (!node) return state;
+  const bp = BLUEPRINTS[node.blueprintId];
+  const refund = bp ? Math.round(bp.buildCost * 0.5) : 0;
+  simAudio.click();
+  return syncAutoRoutes({
+    ...state,
+    cash: state.cash + refund,
+    nodes: state.nodes.filter((n) => n.id !== nodeId),
+    edges: state.edges.filter((e) => e.fromId !== nodeId && e.toId !== nodeId),
+  });
+}
+
+export function upgradeEdge(state: SimState, edgeId: string): SimState {
+  const edge = state.edges.find((e) => e.id === edgeId);
+  if (!edge) return state;
+  const cost = getEdgeUpgradeCost(edge);
+  if (state.cash < cost) {
+    simAudio.warn();
+    return state;
+  }
+  simAudio.upgrade();
+  const nextLevel = edge.level + 1;
+  const hasBulk = hasUpgrade(state, 'BULK_FREIGHT');
+  return {
+    ...state,
+    cash: state.cash - cost,
+    edges: state.edges.map((e) =>
+      e.id === edgeId
+        ? { ...e, level: nextLevel, capacityPerSec: getEdgeCapacity(nextLevel, hasBulk) }
+        : e
+    ),
+  };
+}
+
+export function setEdgePriority(
+  state: SimState,
+  edgeId: string,
+  priority: EdgePriority
+): SimState {
+  simAudio.click();
+  return {
+    ...state,
+    edges: state.edges.map((e) => (e.id === edgeId ? { ...e, priority } : e)),
+  };
+}
+
+export function deleteEdge(state: SimState, edgeId: string): SimState {
+  simAudio.click();
+  return {
+    ...state,
+    edges: state.edges.filter((e) => e.id !== edgeId),
+  };
+}
+
+export function updateNodeRules(
+  state: SimState,
+  nodeId: string,
+  patch: Partial<AutomationRules>
+): SimState {
+  return {
+    ...state,
+    nodes: state.nodes.map((n) =>
+      n.id === nodeId ? { ...n, rules: { ...n.rules, ...patch } } : n
+    ),
+  };
+}
+
+export function acceptContract(state: SimState, contractId: string): SimState {
+  simAudio.click();
+  return {
+    ...state,
+    contracts: state.contracts.map((c) =>
+      c.id === contractId ? { ...c, accepted: true } : c
+    ),
+  };
+}
+
+export function unlockTechStage(state: SimState, techId: TechStageId): SimState {
+  const def = TECH_STAGES.find((t) => t.id === techId);
+  if (!def || hasTech(state, techId)) return state;
+  if (def.requires && !hasTech(state, def.requires)) {
+    simAudio.warn();
+    return state;
+  }
+  if (state.cash < def.cost) {
+    simAudio.warn();
+    return state;
+  }
+  simAudio.contractDone();
+  const nextTechs = [...state.unlockedTechs, techId];
+  return {
+    ...state,
+    cash: state.cash - def.cost,
+    unlockedTechs: nextTechs,
+    stats: {
+      ...state.stats,
+      totalExpenses: state.stats.totalExpenses + def.cost,
+    },
+    logs: [
+      {
+        id: state.nextId,
+        timeSec: Math.floor(state.simTimeSec),
+        text: `RESEARCHED ${def.name}: ${def.unlocksSummary}!`,
+        tone: 'good' as const,
+      },
+      ...state.logs,
+    ].slice(0, 36),
+    nextId: state.nextId + 1,
+  };
+}
+
+export function buyUpgrade(state: SimState, upgradeId: UpgradeId): SimState {
+  const def = UPGRADES.find((u) => u.id === upgradeId);
+  if (!def || hasUpgrade(state, upgradeId) || state.cash < def.cost) {
+    simAudio.warn();
+    return state;
+  }
+  simAudio.contractDone();
+  const nextUpgrades = [...state.upgrades, upgradeId];
+  const hasBulk = nextUpgrades.includes('BULK_FREIGHT');
+  return {
+    ...state,
+    cash: state.cash - def.cost,
+    upgrades: nextUpgrades,
+    edges:
+      upgradeId === 'BULK_FREIGHT'
+        ? state.edges.map((e) => ({
+            ...e,
+            capacityPerSec: getEdgeCapacity(e.level, hasBulk),
+          }))
+        : state.edges,
+    stats: {
+      ...state.stats,
+      totalExpenses: state.stats.totalExpenses + def.cost,
+    },
+    logs: [
+      {
+        id: state.nextId,
+        timeSec: Math.floor(state.simTimeSec),
+        text: `OFFICE UPGRADE: ${def.name}`,
+        tone: 'good' as const,
+      },
+      ...state.logs,
+    ].slice(0, 36),
+    nextId: state.nextId + 1,
+  };
+}
+
+export function takeEmergencyLoan(state: SimState): SimState {
+  const amount = hasUpgrade(state, 'CREDIT_PRIME') ? 1500 : 500;
+  const rateStr = hasUpgrade(state, 'CREDIT_PRIME') ? '0.15%/s' : '0.3%/s';
+  simAudio.click();
+  return {
+    ...state,
+    cash: state.cash + amount,
+    debt: state.debt + amount,
+    logs: [
+      {
+        id: state.nextId,
+        timeSec: Math.floor(state.simTimeSec),
+        text: `CREDIT DRAWN: +$${amount} (${rateStr} interest)`,
+        tone: 'warn' as const,
+      },
+      ...state.logs,
+    ].slice(0, 36),
+    nextId: state.nextId + 1,
+  };
+}
+
+export function repayDebt(state: SimState): SimState {
+  if (state.debt <= 0 || state.cash <= 0) return state;
+  const pay = Math.min(state.debt, Math.floor(state.cash));
+  if (pay <= 0) return state;
+  simAudio.upgrade();
+  return {
+    ...state,
+    cash: state.cash - pay,
+    debt: state.debt - pay,
+  };
+}

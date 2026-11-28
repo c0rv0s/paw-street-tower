@@ -1,0 +1,1677 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { Edge, NodeInstance, SimState } from '../engine/types';
+import { BLUEPRINTS, RESOURCES } from '../game/marginConfig';
+import {
+  getFloorSlots,
+  getSlotMeta,
+  getSlotUnlockCost,
+  getVisibleCatCount,
+  getYardSlots,
+} from '../engine/sim';
+import {
+  buildCourierWaypoints,
+  ELEVATOR_X,
+  ELEVATOR_Z,
+  FLOOR_HEIGHT,
+  getSlotWorldPos,
+  HALLWAY_Z,
+  ROOM_D,
+  ROOM_W,
+  YARD_PAD_D,
+  YARD_PAD_W,
+} from '../three/layout';
+import {
+  CatMeshRig,
+  createChubbyCat,
+  createIndoorStorageRoom,
+  createOutdoorFacility,
+  createPottedPlant,
+  createPuffyTree,
+  createTinyCar,
+  createWorkstationUnit,
+  inkedBox,
+  toonMat,
+} from '../three/catModels';
+
+export interface IsoOffice3DProps {
+  state: SimState;
+  viewedFloor: number | 'ALL';
+  selectedNodeId: string | null;
+  selectedSlotId: string | null;
+  selectedEdgeId: string | null;
+  movingFromNodeId: string | null;
+  onSelectSlot: (slotId: string) => void;
+  onSelectNode: (nodeId: string) => void;
+  onSelectEdge: (edgeId: string) => void;
+  onUnlockSlot: (slotId: string) => void;
+  onCompleteMove: (nodeId: string, targetSlotId: string) => void;
+  onCancelMove: () => void;
+}
+
+interface AnimatedWorkCat {
+  rig: CatMeshRig;
+  nodeId: string;
+  phase: number;
+  baseY: number;
+  isOutdoor: boolean;
+}
+
+interface AnimatedCourier {
+  key: string;
+  rig: CatMeshRig;
+  edgeId: string;
+  waypoints: THREE.Vector3[];
+  totalDist: number;
+  progress: number; // 0 (at source) .. 1 (at destination)
+  dir: 1 | -1; // +1 = outbound delivering box, -1 = running back empty-handed
+  carrying: boolean;
+  speed: number;
+}
+
+interface AmbientCat {
+  rig: CatMeshRig;
+  floorY: number;
+  minX: number;
+  maxX: number;
+  z: number;
+  t: number;
+  speed: number;
+  dir: number;
+}
+
+interface AnimatedMoverCat {
+  rig: CatMeshRig;
+  nodeId: string;
+  waypoints: THREE.Vector3[];
+  totalDist: number;
+  offset: number; // slight stagger when multiple cats carry boxes for the same move
+}
+
+interface ProjectedTag {
+  key: string;
+  worldPos: THREE.Vector3;
+  kind: 'NODE' | 'EMPTY' | 'LOCKED' | 'EDGE';
+  slotId?: string;
+  nodeId?: string;
+  edgeId?: string;
+}
+
+export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
+  state,
+  viewedFloor,
+  selectedNodeId,
+  selectedSlotId,
+  selectedEdgeId,
+  movingFromNodeId,
+  onSelectSlot,
+  onSelectNode,
+  onSelectEdge,
+  onUnlockSlot,
+  onCompleteMove,
+  onCancelMove,
+}) => {
+  const mountRef = useRef<HTMLDivElement>(null);
+  const overlayRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const courierMemRef = useRef<Map<string, { progress: number; dir: 1 | -1; carrying: boolean }>>(
+    new Map()
+  );
+  const [showLabels, setShowLabels] = useState(true);
+
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const propsRef = useRef({
+    viewedFloor,
+    selectedNodeId,
+    selectedSlotId,
+    selectedEdgeId,
+    movingFromNodeId,
+    onSelectSlot,
+    onSelectNode,
+    onSelectEdge,
+    onUnlockSlot,
+    onCompleteMove,
+    onCancelMove,
+  });
+  propsRef.current = {
+    viewedFloor,
+    selectedNodeId,
+    selectedSlotId,
+    selectedEdgeId,
+    movingFromNodeId,
+    onSelectSlot,
+    onSelectNode,
+    onSelectEdge,
+    onUnlockSlot,
+    onCompleteMove,
+    onCancelMove,
+  };
+
+  const camCtrlRef = useRef({
+    targetX: -2.0,
+    targetY: 1.5,
+    targetZ: 0.2,
+    zoom: 1.0,
+    yaw: Math.PI / 4,
+  });
+  const [zoomPct, setZoomPct] = useState(100);
+
+  // Structural fingerprint (includes moving state start/end so packed boxes & moving cats build cleanly!)
+  const structureKey = useMemo(() => {
+    const nodeSig = state.nodes
+      .map(
+        (n) =>
+          `${n.id}:${n.blueprintId}:${n.slotId}:${n.level}:${n.storedResource ?? ''}:${
+            n.moving ? `M:${n.moving.fromSlotId}->${n.moving.toSlotId}` : ''
+          }`
+      )
+      .join('|');
+    const edgeSig = state.edges
+      .map((e) => `${e.id}:${e.fromId}->${e.toId}:${e.resource}:${e.level}`)
+      .join('|');
+    const slotSig = state.unlockedSlots.slice().sort().join(',');
+    return `${state.floorsUnlocked}#${state.yardExpansions ?? 1}#${viewedFloor}#${slotSig}#${nodeSig}#${edgeSig}#${selectedSlotId ?? ''}#${selectedNodeId ?? ''}#${selectedEdgeId ?? ''}#${movingFromNodeId ?? ''}`;
+  }, [
+    state.floorsUnlocked,
+    state.yardExpansions,
+    state.unlockedSlots,
+    state.nodes,
+    state.edges,
+    viewedFloor,
+    selectedSlotId,
+    selectedNodeId,
+    selectedEdgeId,
+    movingFromNodeId,
+  ]);
+
+  // Compute list of floating 2D screen-projected tags for current view
+  const overlayItems = useMemo(() => {
+    const items: ProjectedTag[] = [];
+    const nodeBySlot = new Map<string, NodeInstance>();
+    for (const n of state.nodes) nodeBySlot.set(n.slotId, n);
+
+    const visibleFloors =
+      viewedFloor === 'ALL'
+        ? Array.from({ length: state.floorsUnlocked }, (_, i) => i + 1)
+        : [Math.min(viewedFloor, state.floorsUnlocked)];
+
+    // Outdoor yard pads: place badge along the front-bottom edge so the silo/reactor & cats stay clear!
+    if (viewedFloor === 1 || viewedFloor === 'ALL') {
+      for (const slot of getYardSlots(state.yardExpansions ?? 1)) {
+        const pos = getSlotWorldPos(slot.slotId);
+        const node = nodeBySlot.get(slot.slotId);
+        const unlocked = state.unlockedSlots.includes(slot.slotId);
+        items.push({
+          key: `slot:${slot.slotId}`,
+          worldPos: new THREE.Vector3(pos.x + 0.35, 0.55, pos.z + 2.15),
+          kind: node ? 'NODE' : unlocked ? 'EMPTY' : 'LOCKED',
+          slotId: slot.slotId,
+          nodeId: node?.id,
+        });
+      }
+    }
+
+    // Indoor floor rooms: pin EVERY room label to its OUTSIDE exterior wall!
+    // North row (101-103) -> outside North wall top edge; South row (104-106) -> outside South wall edge.
+    // Leaves both the cats AND the central hallway 100% open and unobstructed!
+    for (const f of visibleFloors) {
+      for (const slot of getFloorSlots(f)) {
+        const pos = getSlotWorldPos(slot.slotId);
+        const node = nodeBySlot.get(slot.slotId);
+        const unlocked = state.unlockedSlots.includes(slot.slotId);
+        const tagZ = pos.isNorthRow ? pos.z - 3.6 : pos.z + 3.35;
+        const tagY = pos.isNorthRow ? pos.y + 2.55 : pos.y + 0.45;
+        items.push({
+          key: `slot:${slot.slotId}`,
+          worldPos: new THREE.Vector3(pos.x, tagY, tagZ),
+          kind: node ? 'NODE' : unlocked ? 'EMPTY' : 'LOCKED',
+          slotId: slot.slotId,
+          nodeId: node?.id,
+        });
+      }
+    }
+
+    // Only show a single floating route pill when a specific Courier Cat / route is explicitly selected
+    const nodeMap = new Map<string, NodeInstance>();
+    for (const n of state.nodes) nodeMap.set(n.id, n);
+
+    for (const edge of state.edges) {
+      if (edge.id !== selectedEdgeId) continue;
+      const from = nodeMap.get(edge.fromId);
+      const to = nodeMap.get(edge.toId);
+      if (!from || !to) continue;
+      const pts = buildCourierWaypoints(from.slotId, to.slotId, viewedFloor);
+      if (pts.length < 2) continue;
+      const mid = pts[Math.floor(pts.length / 2)];
+      items.push({
+        key: `edge:${edge.id}`,
+        worldPos: new THREE.Vector3(mid.x, mid.y + 1.35, mid.z),
+        kind: 'EDGE',
+        edgeId: edge.id,
+      });
+    }
+
+    return items;
+  }, [
+    state.floorsUnlocked,
+    state.yardExpansions,
+    state.unlockedSlots,
+    state.nodes,
+    state.edges,
+    viewedFloor,
+    selectedNodeId,
+    selectedEdgeId,
+  ]);
+
+  const overlayItemsRef = useRef(overlayItems);
+  overlayItemsRef.current = overlayItems;
+
+  // Three.js scene/group refs
+  const threeRef = useRef<{
+    scene: THREE.Scene;
+    camera: THREE.OrthographicCamera;
+    renderer: THREE.WebGLRenderer;
+    dynamicGroup: THREE.Group;
+    pickables: THREE.Object3D[];
+    workCats: AnimatedWorkCat[];
+    couriers: AnimatedCourier[];
+    moverCats: AnimatedMoverCat[];
+    ambientCats: AmbientCat[];
+    spinners: THREE.Object3D[];
+    elevatorCar: THREE.Mesh | null;
+    edgeMeshes: Map<string, THREE.Mesh>;
+  } | null>(null);
+
+  // Center camera smoothly when switching viewedFloor
+  useEffect(() => {
+    const c = camCtrlRef.current;
+    if (viewedFloor === 'ALL') {
+      const midY = ((stateRef.current.floorsUnlocked - 1) * FLOOR_HEIGHT) / 2 + 1.5;
+      c.targetX = -2.2;
+      c.targetY = midY;
+      c.targetZ = 0.2;
+      c.zoom = Math.max(0.55, 0.95 - (stateRef.current.floorsUnlocked - 1) * 0.11);
+      setZoomPct(Math.round(c.zoom * 100));
+    } else {
+      c.targetY = (viewedFloor - 1) * FLOOR_HEIGHT + 1.2;
+      c.targetX = viewedFloor === 1 ? -3.0 : 1.2;
+      c.targetZ = 0.2;
+    }
+  }, [viewedFloor]);
+
+  // 1) Initialize Three.js Renderer, Isometric Camera, Lighting, and Static Campus Grounds ONCE
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xdcf3be); // Bright sunny pastel lawn sky
+
+    const w = Math.max(1, container.clientWidth);
+    const h = Math.max(1, container.clientHeight);
+    const aspect = w / h;
+    const frustum = 23;
+
+    const camera = new THREE.OrthographicCamera(
+      (-frustum * aspect) / 2,
+      (frustum * aspect) / 2,
+      frustum / 2,
+      -frustum / 2,
+      -80,
+      180
+    );
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(w, h);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.NoToneMapping;
+    container.appendChild(renderer.domElement);
+
+    // Bright, crisp sunlit Office Cat lighting
+    const ambient = new THREE.AmbientLight(0xffffff, 0.55);
+    scene.add(ambient);
+
+    const hemi = new THREE.HemisphereLight(0xffffff, 0xfff0d4, 1.35);
+    scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(0xfffaf0, 1.25);
+    sun.position.set(22, 38, 20);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -28;
+    sun.shadow.camera.right = 28;
+    sun.shadow.camera.top = 28;
+    sun.shadow.camera.bottom = -28;
+    sun.shadow.bias = -0.0005;
+    scene.add(sun);
+
+    // --- STATIC WORLD CAMPUS GROUNDS ---
+    const staticGroup = new THREE.Group();
+    scene.add(staticGroup);
+
+    // Bright cheerful spring meadow lawn
+    const grass = new THREE.Mesh(
+      new THREE.PlaneGeometry(140, 140),
+      toonMat(0xd1eb9e)
+    );
+    grass.rotation.x = -Math.PI / 2;
+    grass.position.y = -0.08;
+    grass.receiveShadow = true;
+    staticGroup.add(grass);
+
+    // Sunny cream-peach sidewalk around expanded building & outdoor yard
+    const sidewalk = inkedBox(42, 0.14, 20.4, 0xffe8cb, false, true);
+    sidewalk.position.set(-4.5, -0.06, 0.0);
+    staticGroup.add(sidewalk);
+
+    // Clean bright concrete industrial yard slab (West Lot)
+    const yardSlab = inkedBox(12.6, 0.16, 16.4, 0xebe8e1, false, true);
+    yardSlab.position.set(-16.9, -0.02, 0.0);
+    staticGroup.add(yardSlab);
+
+    // Front asphalt street + bright white dashed center line
+    const street = inkedBox(110, 0.1, 4.4, 0xb0bac8, false, false);
+    street.position.set(0, -0.07, 13.0);
+    staticGroup.add(street);
+
+    for (let sx = -46; sx <= 46; sx += 3.6) {
+      const dash = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.02, 0.2), toonMat(0xfffdf7));
+      dash.position.set(sx, -0.01, 13.0);
+      staticGroup.add(dash);
+    }
+
+    // Wooden picket fence posts along far south lawn edge
+    for (let fx = -32; fx <= 26; fx += 2.2) {
+      const post = inkedBox(0.18, 0.65, 0.18, 0xc79b73, true, false);
+      post.position.set(fx, 0.3, 16.2);
+      staticGroup.add(post);
+    }
+    const fenceRail = inkedBox(58, 0.1, 0.1, 0xd9b18c, false, false);
+    fenceRail.position.set(-3, 0.48, 16.2);
+    staticGroup.add(fenceRail);
+
+    // Puffy pastel campus trees (pushed clear of the optional West Yard 12-lot annex!)
+    const treeCoords: [number, number, number][] = [
+      [-37.5, -8.2, 1.15],
+      [-38.2, 1.5, 0.95],
+      [-37.2, 8.6, 1.05],
+      [-28.5, -11.4, 1.05],
+      [-17.5, -11.4, 1.0],
+      [-6.5, -11.4, 1.1],
+      [9.5, -11.2, 1.05],
+      [17.5, -4.5, 1.15],
+      [17.8, 4.8, 0.95],
+      [-24.0, 17.6, 1.05],
+      [-11.0, 17.6, 1.0],
+      [2.5, 17.8, 1.1],
+      [15.5, 17.3, 0.9],
+    ];
+    for (const [tx, tz, sc] of treeCoords) {
+      const tree = createPuffyTree(sc);
+      tree.position.set(tx, 0, tz);
+      staticGroup.add(tree);
+    }
+
+    // Two cute animated street cars cruising back & forth!
+    const carRed = createTinyCar(0xef5b5b);
+    carRed.position.set(-24, 0, 12.0);
+    staticGroup.add(carRed);
+
+    const carMint = createTinyCar(0x4ea8de);
+    carMint.position.set(24, 0, 14.0);
+    carMint.rotation.y = Math.PI;
+    staticGroup.add(carMint);
+
+    // Dynamic building/cats group
+    const dynamicGroup = new THREE.Group();
+    scene.add(dynamicGroup);
+
+    threeRef.current = {
+      scene,
+      camera,
+      renderer,
+      dynamicGroup,
+      pickables: [],
+      workCats: [],
+      couriers: [],
+      moverCats: [],
+      ambientCats: [],
+      spinners: [],
+      elevatorCar: null,
+      edgeMeshes: new Map(),
+    };
+
+    // --- MOUSE PAN / ZOOM / ROTATE / RAYCAST CLICK ---
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let dragMode: 'NONE' | 'PAN' | 'ROTATE' = 'NONE';
+    let dragStart = { x: 0, y: 0, tx: 0, ty: 0, tz: 0, yaw: 0 };
+    let dragMoved = false;
+
+    const onPointerDown = (e: PointerEvent) => {
+      dragMoved = false;
+      dragStart = {
+        x: e.clientX,
+        y: e.clientY,
+        tx: camCtrlRef.current.targetX,
+        ty: camCtrlRef.current.targetY,
+        tz: camCtrlRef.current.targetZ,
+        yaw: camCtrlRef.current.yaw,
+      };
+      if (e.button === 2) {
+        dragMode = 'ROTATE';
+      } else if (e.button === 0 || e.button === 1) {
+        dragMode = 'PAN';
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (dragMode === 'NONE') {
+        // Live hover cursor feedback over clickable rooms / pads / routes
+        if (threeRef.current && e.target === renderer.domElement) {
+          const rect = renderer.domElement.getBoundingClientRect();
+          pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          raycaster.setFromCamera(pointer, camera);
+          const hits = raycaster
+            .intersectObjects(threeRef.current.pickables, false)
+            .filter((h) => h.object instanceof THREE.Mesh);
+          renderer.domElement.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
+        }
+        return;
+      }
+      const dx = e.clientX - dragStart.x;
+      const dy = e.clientY - dragStart.y;
+      if (Math.hypot(dx, dy) > 10) dragMoved = true;
+      if (!dragMoved) return;
+
+      if (dragMode === 'ROTATE') {
+        camCtrlRef.current.yaw = dragStart.yaw - dx * 0.006;
+        return;
+      }
+
+      // Pan along camera right & ground-projected forward vectors
+      const c = camCtrlRef.current;
+      const worldPerPx = frustum / Math.max(1, container.clientHeight) / c.zoom;
+      const right = new THREE.Vector3(Math.cos(c.yaw), 0, -Math.sin(c.yaw));
+      const fwd = new THREE.Vector3(-Math.sin(c.yaw), 0, -Math.cos(c.yaw));
+      c.targetX = dragStart.tx - (right.x * dx - fwd.x * dy * 1.4) * worldPerPx;
+      c.targetZ = dragStart.tz - (right.z * dx - fwd.z * dy * 1.4) * worldPerPx;
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      // Ignore pointerups that did not originate on the 3D canvas (e.g. clicking HTML badges/buttons!)
+      if (dragMode === 'NONE') return;
+      const wasClick = !dragMoved && e.button === 0;
+      const wasRightClick = !dragMoved && e.button === 2;
+      dragMode = 'NONE';
+
+      if (wasRightClick && propsRef.current.movingFromNodeId) {
+        propsRef.current.onCancelMove();
+        return;
+      }
+
+      if (wasClick && threeRef.current) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const hits = raycaster
+          .intersectObjects(threeRef.current.pickables, false)
+          .filter((h) => h.object instanceof THREE.Mesh && h.object.visible);
+        if (hits.length > 0) {
+          // If in MOVE ROOM mode, clicking any valid room/pad completes the move/swap!
+          if (propsRef.current.movingFromNodeId) {
+            const slotHit = hits.find((h) => h.object.userData?.pickType === 'SLOT');
+            if (slotHit) {
+              propsRef.current.onCompleteMove(
+                propsRef.current.movingFromNodeId,
+                slotHit.object.userData.slotId as string
+              );
+            } else {
+              propsRef.current.onCancelMove();
+            }
+            return;
+          }
+
+          const courierHit = hits.find((h) => h.object.userData?.pickType === 'COURIER');
+          const obj = (courierHit ?? hits[0]).object;
+          if (obj.userData?.pickType === 'COURIER' || obj.userData?.pickType === 'EDGE') {
+            propsRef.current.onSelectEdge(obj.userData.edgeId as string);
+          } else if (obj.userData?.pickType === 'SLOT') {
+            const slotId = obj.userData.slotId as string;
+            const st = stateRef.current;
+            const node = st.nodes.find((n) => n.slotId === slotId);
+            if (node) {
+              propsRef.current.onSelectNode(node.id);
+            } else {
+              propsRef.current.onSelectSlot(slotId);
+            }
+          }
+        }
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.0013);
+      camCtrlRef.current.zoom = Math.min(2.1, Math.max(0.45, camCtrlRef.current.zoom * factor));
+      setZoomPct(Math.round(camCtrlRef.current.zoom * 100));
+    };
+
+    const onContext = (e: MouseEvent) => e.preventDefault();
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
+    renderer.domElement.addEventListener('contextmenu', onContext);
+
+    const onResize = () => {
+      if (!container) return;
+      const nw = Math.max(1, container.clientWidth);
+      const nh = Math.max(1, container.clientHeight);
+      const asp = nw / nh;
+      camera.left = (-frustum * asp) / 2;
+      camera.right = (frustum * asp) / 2;
+      camera.top = frustum / 2;
+      camera.bottom = -frustum / 2;
+      camera.updateProjectionMatrix();
+      renderer.setSize(nw, nh);
+    };
+    const resizeObs = new ResizeObserver(onResize);
+    resizeObs.observe(container);
+
+    // --- 60 FPS ANIMATION & PROJECTION LOOP ---
+    let rafId = 0;
+    let lastTime = performance.now();
+    const tmpVec = new THREE.Vector3();
+
+    const animate = (now: number) => {
+      rafId = requestAnimationFrame(animate);
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+      const t = now * 0.001;
+      const st = stateRef.current;
+      const simMult = st.speed === 0 ? 0 : Math.min(2.5, 0.7 + st.speed * 0.45);
+
+      // Update Isometric Camera position from target + yaw + zoom
+      const c = camCtrlRef.current;
+      const dist = 34;
+      const elev = 28;
+      camera.position.set(
+        c.targetX + Math.sin(c.yaw) * dist,
+        c.targetY + elev,
+        c.targetZ + Math.cos(c.yaw) * dist
+      );
+      camera.lookAt(c.targetX, c.targetY, c.targetZ);
+      camera.zoom = c.zoom;
+      camera.updateProjectionMatrix();
+
+      // Street cars cruising!
+      carRed.position.x += dt * 4.2;
+      if (carRed.position.x > 34) carRed.position.x = -34;
+      carMint.position.x -= dt * 3.6;
+      if (carMint.position.x < -34) carMint.position.x = 34;
+
+      const ctx = threeRef.current;
+      if (ctx) {
+        const nodeMap = new Map<string, NodeInstance>();
+        for (const n of st.nodes) nodeMap.set(n.id, n);
+        const edgeMap = new Map<string, Edge>();
+        for (const e of st.edges) edgeMap.set(e.id, e);
+
+        // Animate working cats inside rooms & outdoor facilities (hide cats when "Cats On Duty" is turned off!)
+        for (const wc of ctx.workCats) {
+          const node = nodeMap.get(wc.nodeId);
+          if (!node) continue;
+          const onDuty = Boolean(node.rules.enabled);
+          wc.rig.group.visible = onDuty;
+          if (!onDuty) continue;
+          const phase = t * 6.5 * (simMult || 0.25) + wc.phase;
+          if (node.status === 'OPTIMAL' && st.speed > 0) {
+            wc.rig.body.position.y = 0.08 + Math.abs(Math.sin(phase * 0.7)) * 0.06;
+            wc.rig.body.rotation.z = Math.sin(phase * 0.5) * 0.04;
+            wc.rig.leftPaw.position.y = 0.26 + Math.max(0, Math.sin(phase * 2.2)) * 0.09;
+            wc.rig.rightPaw.position.y = 0.26 + Math.max(0, Math.sin(phase * 2.2 + Math.PI)) * 0.09;
+            wc.rig.tail.rotation.y = Math.sin(phase * 1.1) * 0.45;
+            if (!wc.isOutdoor) {
+              // Happy swinging feet in swivel chair!
+              wc.rig.leftLeg.rotation.x = -0.85 + Math.sin(phase * 1.3) * 0.25;
+              wc.rig.rightLeg.rotation.x = -0.85 + Math.sin(phase * 1.3 + Math.PI) * 0.25;
+            } else {
+              // Little outdoor shuffling steps
+              wc.rig.leftLeg.rotation.x = Math.sin(phase * 1.5) * 0.32;
+              wc.rig.rightLeg.rotation.x = -Math.sin(phase * 1.5) * 0.32;
+            }
+          } else if (
+            node.status === 'STARVED_INPUT' ||
+            node.status === 'BLOCKED_OUTPUT' ||
+            node.status === 'NO_CASH'
+          ) {
+            // Worried little hop!
+            wc.rig.body.position.y = 0.08 + Math.abs(Math.sin(t * 7 + wc.phase)) * 0.14;
+            wc.rig.body.rotation.z = Math.sin(t * 10 + wc.phase) * 0.09;
+          } else {
+            // Sleepy breathing tilt
+            wc.rig.body.position.y = 0.08 + Math.sin(t * 1.8 + wc.phase) * 0.02;
+            wc.rig.body.rotation.z = 0.12 + Math.sin(t * 1.5 + wc.phase) * 0.03;
+          }
+        }
+
+        // Spin outdoor reactor rings
+        for (const sp of ctx.spinners) {
+          sp.rotation.z += dt * 1.8 * (simMult || 0.3);
+        }
+
+        // Animate Glass Elevator car riding between floors!
+        if (ctx.elevatorCar && st.floorsUnlocked > 1) {
+          const maxH = (st.floorsUnlocked - 1) * FLOOR_HEIGHT;
+          const elevProgress = (Math.sin(t * 0.55) + 1) * 0.5;
+          ctx.elevatorCar.position.y = 1.05 + elevProgress * maxH;
+        }
+
+        // Animate 3D Courier Cats on continuous round-trips (deliver box -> run back empty -> pick up next!)
+        for (const courier of ctx.couriers) {
+          const edge = edgeMap.get(courier.edgeId);
+          if (!edge || courier.waypoints.length < 2) continue;
+
+          const hasFlow = edge.currentFlowPerSec > 0.015;
+          const speedBoost = Math.min(2.2, 0.85 + edge.currentFlowPerSec * 0.42);
+          const paused = st.speed === 0;
+
+          // Never randomly vanish mid-hallway! If paused at source with no flow, wait patiently at source.
+          let isMoving = false;
+          if (!paused) {
+            if (courier.dir === 1 && courier.progress <= 0.001 && !courier.carrying) {
+              if (hasFlow) {
+                courier.carrying = true;
+                isMoving = true;
+              }
+            } else {
+              isMoving = true;
+            }
+          }
+
+          if (isMoving) {
+            // Return trip runs slightly peppier!
+            const tripSpeed = courier.carrying ? courier.speed * speedBoost : courier.speed * speedBoost * 1.15;
+            const deltaP = (dt * tripSpeed * simMult) / Math.max(1, courier.totalDist);
+            courier.progress += deltaP * courier.dir;
+
+            if (courier.dir === 1 && courier.progress >= 1) {
+              // Arrived at destination desk: drop off box and run back!
+              courier.progress = 1;
+              courier.dir = -1;
+              courier.carrying = false;
+            } else if (courier.dir === -1 && courier.progress <= 0) {
+              // Returned to source: pick up next box if flowing, else wait neatly at source
+              courier.progress = 0;
+              courier.dir = 1;
+              courier.carrying = hasFlow;
+            }
+          }
+
+          // Persist state so clicks never reset cat positions
+          courierMemRef.current.set(courier.key, {
+            progress: courier.progress,
+            dir: courier.dir,
+            carrying: courier.carrying,
+          });
+
+          // Show/hide cargo box + raise/lower paws cleanly!
+          if (courier.rig.crate) {
+            courier.rig.crate.visible = courier.carrying;
+          }
+          if (courier.carrying) {
+            courier.rig.leftPaw.position.set(-0.2, 0.72, 0.12);
+            courier.rig.rightPaw.position.set(0.2, 0.72, 0.12);
+          } else {
+            courier.rig.leftPaw.position.set(-0.18, 0.26, 0.24);
+            courier.rig.rightPaw.position.set(0.18, 0.26, 0.24);
+          }
+
+          // Always keep cat visible on its route!
+          courier.rig.group.visible = true;
+          const pickChild = courier.rig.group.getObjectByName('courier-pick');
+          if (pickChild) pickChild.visible = true;
+
+          // Interpolate position along waypoints
+          let targetDist = courier.progress * courier.totalDist;
+          for (let i = 0; i < courier.waypoints.length - 1; i++) {
+            const p0 = courier.waypoints[i];
+            const p1 = courier.waypoints[i + 1];
+            const seg = p0.distanceTo(p1);
+            if (targetDist <= seg || i === courier.waypoints.length - 2) {
+              const alpha = seg > 0.001 ? Math.min(1, targetDist / seg) : 0;
+              courier.rig.group.position.lerpVectors(p0, p1, alpha);
+
+              // Face exact travel direction (forward when dir=+1, backward when dir=-1)
+              const dx = (p1.x - p0.x) * courier.dir;
+              const dz = (p1.z - p0.z) * courier.dir;
+              if (Math.hypot(dx, dz) > 0.01) {
+                courier.rig.group.rotation.y = Math.atan2(dx, dz);
+              }
+
+              if (isMoving) {
+                const stride = t * 16 + courier.progress * 30;
+                courier.rig.body.position.y = 0.08 + Math.abs(Math.sin(stride)) * 0.12;
+                courier.rig.body.rotation.z = Math.sin(stride) * 0.09;
+                courier.rig.leftLeg.rotation.x = Math.sin(stride) * 0.65;
+                courier.rig.rightLeg.rotation.x = -Math.sin(stride) * 0.65;
+                courier.rig.tail.rotation.y = Math.sin(stride * 0.7) * 0.45;
+              } else {
+                // Waiting calmly at source
+                courier.rig.body.position.y = 0.08 + Math.sin(t * 2.4) * 0.02;
+                courier.rig.body.rotation.z = 0;
+                courier.rig.leftLeg.rotation.x = 0;
+                courier.rig.rightLeg.rotation.x = 0;
+              }
+              break;
+            }
+            targetDist -= seg;
+          }
+        }
+
+        // Animate 3D Moving Cats carrying cardboard moving boxes between rooms!
+        for (const mc of ctx.moverCats) {
+          const node = nodeMap.get(mc.nodeId);
+          if (!node?.moving || mc.waypoints.length < 2) {
+            mc.rig.group.visible = false;
+            continue;
+          }
+          mc.rig.group.visible = true;
+          const p = Math.min(1, Math.max(0, node.moving.progress * 1.18 - mc.offset));
+          let targetDist = p * mc.totalDist;
+          for (let i = 0; i < mc.waypoints.length - 1; i++) {
+            const p0 = mc.waypoints[i];
+            const p1 = mc.waypoints[i + 1];
+            const seg = p0.distanceTo(p1);
+            if (targetDist <= seg || i === mc.waypoints.length - 2) {
+              const alpha = seg > 0.001 ? Math.min(1, targetDist / seg) : 0;
+              mc.rig.group.position.lerpVectors(p0, p1, alpha);
+              const dx = p1.x - p0.x;
+              const dz = p1.z - p0.z;
+              if (Math.hypot(dx, dz) > 0.01) {
+                mc.rig.group.rotation.y = Math.atan2(dx, dz);
+              }
+              const stride = t * 15 + mc.offset * 12;
+              mc.rig.body.position.y = 0.08 + Math.abs(Math.sin(stride)) * 0.13;
+              mc.rig.body.rotation.z = Math.sin(stride) * 0.1;
+              mc.rig.leftLeg.rotation.x = Math.sin(stride) * 0.65;
+              mc.rig.rightLeg.rotation.x = -Math.sin(stride) * 0.65;
+              break;
+            }
+            targetDist -= seg;
+          }
+        }
+
+        // Animate silly ambient roaming hallway cats!
+        for (const ac of ctx.ambientCats) {
+          ac.t += dt * ac.speed * ac.dir;
+          if (ac.t > 1) {
+            ac.t = 1;
+            ac.dir = -1;
+          } else if (ac.t < 0) {
+            ac.t = 0;
+            ac.dir = 1;
+          }
+          const x = ac.minX + (ac.maxX - ac.minX) * ac.t;
+          ac.rig.group.position.set(x, ac.floorY, ac.z);
+          ac.rig.group.rotation.y = ac.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+          const step = t * 11 + ac.minX;
+          ac.rig.body.position.y = 0.08 + Math.abs(Math.sin(step)) * 0.07;
+          ac.rig.body.rotation.z = Math.sin(step) * 0.06;
+          ac.rig.leftLeg.rotation.x = Math.sin(step) * 0.55;
+          ac.rig.rightLeg.rotation.x = -Math.sin(step) * 0.55;
+          ac.rig.tail.rotation.y = Math.sin(t * 6) * 0.4;
+        }
+
+        // Update edge congestion highlight live
+        for (const [edgeId, mesh] of ctx.edgeMeshes.entries()) {
+          const edge = edgeMap.get(edgeId);
+          if (!edge) continue;
+          const mat = mesh.material as THREE.MeshBasicMaterial;
+          if (edge.congested) {
+            mat.color.setHex(0xef4444);
+            mat.opacity = 0.92;
+          }
+        }
+      }
+
+      renderer.render(scene, camera);
+
+      // Project 3D room/pad/edge anchors -> crisp 2D HTML badges directly (zero React re-renders!)
+      const cw = container.clientWidth;
+      const ch = container.clientHeight;
+      for (const item of overlayItemsRef.current) {
+        const el = overlayRefs.current.get(item.key);
+        if (!el) continue;
+        tmpVec.copy(item.worldPos).project(camera);
+        const sx = (tmpVec.x * 0.5 + 0.5) * cw;
+        const sy = (-tmpVec.y * 0.5 + 0.5) * ch;
+        el.style.transform = `translate(-50%, -50%) translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+      }
+    };
+
+    rafId = requestAnimationFrame(animate);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      resizeObs.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('wheel', onWheel);
+      renderer.domElement.removeEventListener('contextmenu', onContext);
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+      threeRef.current = null;
+    };
+  }, []);
+
+  // 2) Rebuild 3D Building Floors, Rooms, Cats, Furniture, and Route Ribbons when structureKey changes
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+
+    // Clear previous dynamic meshes
+    while (ctx.dynamicGroup.children.length > 0) {
+      ctx.dynamicGroup.remove(ctx.dynamicGroup.children[0]);
+    }
+    ctx.pickables = [];
+    ctx.workCats = [];
+    ctx.couriers = [];
+    ctx.moverCats = [];
+    ctx.ambientCats = [];
+    ctx.spinners = [];
+    ctx.elevatorCar = null;
+    ctx.edgeMeshes.clear();
+
+    const st = stateRef.current;
+    const nodeBySlot = new Map<string, NodeInstance>();
+    const nodeById = new Map<string, NodeInstance>();
+    for (const n of st.nodes) {
+      nodeBySlot.set(n.slotId, n);
+      nodeById.set(n.id, n);
+    }
+
+    const movingFromNode = movingFromNodeId ? nodeById.get(movingFromNodeId) : null;
+    const movingFromZone = movingFromNode
+      ? BLUEPRINTS[movingFromNode.blueprintId]?.zone ?? null
+      : null;
+
+    const visibleFloors =
+      viewedFloor === 'ALL'
+        ? Array.from({ length: st.floorsUnlocked }, (_, i) => i + 1)
+        : [Math.min(viewedFloor, st.floorsUnlocked)];
+
+    // If viewing Floor 2+ in single-floor cutaway, render a cute exterior building facade below it so it looks elevated!
+    if (viewedFloor !== 'ALL' && viewedFloor > 1) {
+      const lowerH = (viewedFloor - 1) * FLOOR_HEIGHT;
+      const towerBase = inkedBox(22.4, lowerH, 16.2, 0xfff0a3, true, true);
+      towerBase.position.set(1.4, lowerH / 2 - 0.1, 0.0);
+      ctx.dynamicGroup.add(towerBase);
+
+      // Cute blue office windows on the lower stories
+      for (let lf = 0; lf < viewedFloor - 1; lf++) {
+        const wy = lf * FLOOR_HEIGHT + 2.4;
+        for (let wx = -7.0; wx <= 9.8; wx += 4.2) {
+          const win = inkedBox(2.5, 1.6, 0.12, 0xbbe1f4, false, true);
+          win.position.set(wx, wy, 8.12);
+          ctx.dynamicGroup.add(win);
+        }
+      }
+    }
+
+    // --- BUILD VISIBLE OFFICE FLOORS ---
+    for (const f of visibleFloors) {
+      const fy = (f - 1) * FLOOR_HEIGHT;
+      const floorGroup = new THREE.Group();
+      ctx.dynamicGroup.add(floorGroup);
+
+      // Floor slab + bright butter-yellow architectural trim
+      const slab = inkedBox(22.6, 0.35, 16.4, 0xfff0a3, true, true);
+      slab.position.set(1.4, fy - 0.18, 0.0);
+      floorGroup.add(slab);
+
+      // Warm sunny peach hardwood hallway strip
+      const hall = inkedBox(21.8, 0.08, 3.1, 0xffd7ab, false, true);
+      hall.position.set(1.3, fy + 0.02, HALLWAY_Z);
+      floorGroup.add(hall);
+
+      // Back cutaway walls (bright pastel mint-aqua with crisp white cap!)
+      const backWallN = inkedBox(22.4, 2.6, 0.34, 0xa8e6dc, true, true);
+      backWallN.position.set(1.4, fy + 1.3, -8.0);
+      const capN = inkedBox(22.5, 0.16, 0.42, 0xffffff, false, true);
+      capN.position.set(1.4, fy + 2.65, -8.0);
+      floorGroup.add(backWallN, capN);
+
+      const backWallW1 = inkedBox(0.34, 2.6, 6.5, 0xa8e6dc, true, true);
+      backWallW1.position.set(-9.75, fy + 1.3, -4.8);
+      const backWallW2 = inkedBox(0.34, 2.6, 6.5, 0xa8e6dc, true, true);
+      backWallW2.position.set(-9.75, fy + 1.3, 4.8);
+      floorGroup.add(backWallW1, backWallW2);
+
+      // Low front South cutaway lip
+      const frontLip = inkedBox(22.4, 0.5, 0.28, 0xfff0a3, true, true);
+      frontLip.position.set(1.4, fy + 0.25, 8.0);
+      floorGroup.add(frontLip);
+
+      // Cozy West Lobby Rug + Potted Plant
+      const rug = inkedBox(2.4, 0.05, 2.2, 0x95d5b2, false, true);
+      rug.position.set(-8.1, fy + 0.07, HALLWAY_Z);
+      const plantLobby = createPottedPlant();
+      plantLobby.position.set(-8.9, fy + 0.08, -1.15);
+      floorGroup.add(rug, plantLobby);
+
+      // Silly ambient hallway cats strolling around!
+      const ambBreed = f % 2 === 1 ? 'CALICO' : 'SIAMESE';
+      const ambRig = createChubbyCat(ambBreed, 'AMBIENT');
+      ctx.dynamicGroup.add(ambRig.group);
+      ctx.ambientCats.push({
+        rig: ambRig,
+        floorY: fy + 0.08,
+        minX: -7.8,
+        maxX: 10.6,
+        z: HALLWAY_Z + (f % 2 === 0 ? 0.4 : -0.4),
+        t: (f * 0.37) % 1,
+        speed: 0.08,
+        dir: 1,
+      });
+
+      // Build the 6 modular Office Rooms on this floor
+      for (const slot of getFloorSlots(f)) {
+        const pos = getSlotWorldPos(slot.slotId);
+        const node = nodeBySlot.get(slot.slotId);
+        const unlocked = st.unlockedSlots.includes(slot.slotId);
+        const bp = node ? BLUEPRINTS[node.blueprintId] : null;
+        const isSelected =
+          slot.slotId === selectedSlotId || (node && node.id === selectedNodeId);
+
+        const roomGroup = new THREE.Group();
+        roomGroup.position.set(pos.x, fy, pos.z);
+        floorGroup.add(roomGroup);
+
+        // Room floor color + signature room-type visual accent!
+        let floorColor = 0x8a8182; // Locked construction room
+        if (unlocked && !node) {
+          floorColor = 0xfffcf2; // Empty sunlit room awaiting cats
+        } else if (bp) {
+          floorColor =
+            bp.kind === 'SELLER'
+              ? 0xbcf4e4 // Bright Mint-Emerald Sales Carpet!
+              : bp.kind === 'AI_HUB'
+              ? 0xd9f0ff // Cool Sky-Blue AI Suite Floor
+              : bp.kind === 'WAREHOUSE'
+              ? 0xf3eadc // Clean Warm Storage Room Floor
+              : 0xffebd1; // Warm Honey Workshop Floor
+        }
+
+        const roomFloor = inkedBox(ROOM_W, 0.1, ROOM_D, floorColor, false, true);
+        roomFloor.position.y = 0.05;
+        roomGroup.add(roomFloor);
+
+        // Signature floor rug / workshop stripe right from Lv.1 so Sales vs Fab rooms read instantly!
+        if (bp?.kind === 'SELLER') {
+          const salesRug = inkedBox(ROOM_W - 1.2, 0.03, ROOM_D - 1.4, 0xfef08a, false, false);
+          salesRug.position.y = 0.11;
+          roomGroup.add(salesRug);
+          // Back-wall Stock Ticker Sign!
+          const sign = inkedBox(2.4, 0.9, 0.1, 0x1e293b);
+          sign.position.set(0, 1.55, pos.isNorthRow ? -2.8 : 2.8);
+          const ticker = new THREE.Mesh(
+            new THREE.PlaneGeometry(2.1, 0.6),
+            new THREE.MeshBasicMaterial({ color: 0x4ade80, side: THREE.DoubleSide })
+          );
+          ticker.position.set(0, 1.55, pos.isNorthRow ? -2.74 : 2.74);
+          roomGroup.add(sign, ticker);
+        } else if (bp?.kind === 'PROCESSOR') {
+          // Workshop hazard border stripe near doorway!
+          const stripe = inkedBox(2.4, 0.03, 0.24, 0xf59e0b, false, false);
+          stripe.position.set(0, 0.11, pos.isNorthRow ? 2.55 : -2.55);
+          roomGroup.add(stripe);
+        }
+
+        // Dedicated crisp solid click-hitbox strictly inside this room (excludes walls & wireframes!)
+        const hitBox = new THREE.Mesh(
+          new THREE.BoxGeometry(ROOM_W - 0.18, 1.35, ROOM_D - 0.18),
+          new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+        );
+        hitBox.position.y = 0.72;
+        hitBox.userData = { pickType: 'SLOT', slotId: slot.slotId };
+        roomGroup.add(hitBox);
+        ctx.pickables.push(hitBox);
+
+        // Partition walls dividing adjacent rooms (bright pastel mint + white cap)
+        const partWallL = inkedBox(0.22, 1.9, ROOM_D, 0xb5ebe2, true, true);
+        partWallL.position.set(-ROOM_W / 2, 0.95, 0);
+        const partCapL = inkedBox(0.28, 0.12, ROOM_D + 0.06, 0xffffff, false, true);
+        partCapL.position.set(-ROOM_W / 2, 1.94, 0);
+        roomGroup.add(partWallL, partCapL);
+
+        // Hallway wall with open doorway gap!
+        const hallSideZ = pos.isNorthRow ? ROOM_D / 2 : -ROOM_D / 2;
+        const wallH = pos.isNorthRow ? 1.65 : 0.72;
+        const doorSegL = inkedBox(2.35, wallH, 0.2, 0xa8e6dc, true, true);
+        doorSegL.position.set(-2.125, wallH / 2, hallSideZ);
+        const doorSegR = inkedBox(2.35, wallH, 0.2, 0xa8e6dc, true, true);
+        doorSegR.position.set(2.125, wallH / 2, hallSideZ);
+        roomGroup.add(doorSegL, doorSegR);
+
+        const isMoveTarget =
+          Boolean(movingFromNode) &&
+          unlocked &&
+          (movingFromZone === 'INDOOR' || movingFromZone === 'BOTH') &&
+          slot.slotId !== movingFromNode?.slotId &&
+          !node?.moving &&
+          (!node ||
+            BLUEPRINTS[node.blueprintId]?.zone === 'BOTH' ||
+            BLUEPRINTS[node.blueprintId]?.zone ===
+              getSlotMeta(movingFromNode!.slotId)?.zone);
+        if (isSelected || isMoveTarget) {
+          const border = new THREE.Mesh(
+            new THREE.BoxGeometry(ROOM_W + 0.25, 0.14, ROOM_D + 0.25),
+            new THREE.MeshBasicMaterial({
+              color: isMoveTarget ? 0x10b981 : 0x0284c7,
+              transparent: true,
+              opacity: isMoveTarget ? 0.55 : 0.45,
+            })
+          );
+          border.position.y = 0.14;
+          roomGroup.add(border);
+        }
+
+        // Room interior contents!
+        if (!unlocked) {
+          const c1 = inkedBox(1.0, 0.8, 1.0, 0xc99a6b);
+          c1.position.set(-1.1, 0.45, -0.5);
+          const c2 = inkedBox(0.85, 0.65, 0.85, 0xb58355);
+          c2.position.set(0.95, 0.38, 0.6);
+          c2.rotation.y = 0.4;
+          roomGroup.add(c1, c2);
+        } else if (!node) {
+          const p = createPottedPlant();
+          p.position.set(-2.5, 0.1, -2.2);
+          roomGroup.add(p);
+        } else if (node.moving) {
+          // Packed cardboard moving boxes while cats haul desks in/out!
+          const m1 = inkedBox(0.95, 0.72, 0.9, 0xdba979);
+          m1.position.set(-1.0, 0.46, -0.4);
+          const m2 = inkedBox(0.85, 0.62, 0.85, 0xe8bc8c);
+          m2.position.set(0.6, 0.41, 0.3);
+          m2.rotation.y = 0.3;
+          const m3 = inkedBox(0.65, 0.52, 0.65, 0xc9925d);
+          m3.position.set(-0.9, 1.08, -0.4);
+          roomGroup.add(m1, m2, m3);
+        } else if (bp && bp.kind === 'WAREHOUSE') {
+          // COZY INDOOR CATBOX STORAGE ROOM!
+          const resAccent = node.storedResource
+            ? RESOURCES[node.storedResource].color
+            : bp.color;
+          const { unit, cats } = createIndoorStorageRoom(node.level, bp.catBreed, resAccent);
+          unit.position.y = 0.1;
+          roomGroup.add(unit);
+          cats.forEach((rig, idx) => {
+            ctx.workCats.push({
+              rig,
+              nodeId: node.id,
+              phase: idx * 1.3 + slot.index,
+              baseY: 0,
+              isOutdoor: true,
+            });
+          });
+        } else if (bp) {
+          // OCCUPIED ROOM: Spawn 1..6 animated 3D Cats & Evolving Desks in a roomy 3x2 grid!
+          const catCount = getVisibleCatCount(node);
+          const deskSlots: [number, number][] = [
+            [-2.05, -1.45],
+            [0.0, -1.45],
+            [2.05, -1.45],
+            [-2.05, 1.35],
+            [0.0, 1.35],
+            [2.05, 1.35],
+          ];
+          const rotY = pos.isNorthRow ? 0 : Math.PI;
+          for (let i = 0; i < catCount; i++) {
+            const [dx, dz] = deskSlots[i];
+            const { unit, catRig } = createWorkstationUnit(
+              node.level,
+              bp.kind,
+              bp.color,
+              bp.catBreed
+            );
+            unit.position.set(dx, 0.1, dz);
+            unit.rotation.y = rotY;
+            roomGroup.add(unit);
+            ctx.workCats.push({
+              rig: catRig,
+              nodeId: node.id,
+              phase: i * 1.15 + slot.index * 0.7,
+              baseY: 0.16,
+              isOutdoor: false,
+            });
+          }
+
+          if (node.level >= 2) {
+            const plant = createPottedPlant();
+            plant.position.set(2.75, 0.1, -2.4);
+            roomGroup.add(plant);
+          }
+          // Avoid z-fighting with SELLER's green stock ticker wall sign!
+          if (node.level >= 3 && bp.kind !== 'SELLER') {
+            const board = inkedBox(2.2, 1.15, 0.1, 0xfffdf8);
+            board.position.set(0, 1.4, pos.isNorthRow ? -2.8 : 2.8);
+            const chart = new THREE.Mesh(
+              new THREE.PlaneGeometry(1.75, 0.8),
+              new THREE.MeshBasicMaterial({ color: bp.color, side: THREE.DoubleSide })
+            );
+            chart.position.set(0, 1.4, pos.isNorthRow ? -2.74 : 2.74);
+            roomGroup.add(board, chart);
+          }
+        }
+      }
+    }
+
+    // --- GLASS ELEVATOR SHAFT AT EAST END OF HALLWAY ---
+    const totalShaftH = Math.max(1, st.floorsUnlocked) * FLOOR_HEIGHT;
+    const shaftGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(2.1, totalShaftH, 2.3),
+      new THREE.MeshToonMaterial({
+        color: 0xbae6fd,
+        transparent: true,
+        opacity: 0.36,
+      })
+    );
+    shaftGlass.position.set(ELEVATOR_X + 0.5, totalShaftH / 2, ELEVATOR_Z);
+    const shaftFrame = inkedBox(2.2, 0.25, 2.4, 0x9ec4be);
+    shaftFrame.position.set(ELEVATOR_X + 0.5, totalShaftH + 0.1, ELEVATOR_Z);
+    const elevCar = inkedBox(1.65, 1.9, 1.75, 0xfef08a, true, true);
+    elevCar.position.set(ELEVATOR_X + 0.5, 1.05, ELEVATOR_Z);
+    ctx.dynamicGroup.add(shaftGlass, shaftFrame, elevCar);
+    ctx.elevatorCar = elevCar;
+
+    // --- BUILD OUTDOOR INDUSTRIAL YARD PADS (LOT 01-06 + optional West Annex LOT 07-12) ---
+    if (viewedFloor === 1 || viewedFloor === 'ALL') {
+      const yardExp = st.yardExpansions ?? 1;
+      if (yardExp >= 2) {
+        // Second Outdoor Concrete Yard Annex Slab + paved sidewalk extension!
+        const annexSidewalk = inkedBox(14.5, 0.13, 20.4, 0xffe8cb, false, true);
+        annexSidewalk.position.set(-30.5, -0.065, 0.0);
+        const annexSlab = inkedBox(12.8, 0.16, 16.4, 0xebe8e1, false, true);
+        annexSlab.position.set(-29.5, -0.02, 0.0);
+        const connector = inkedBox(1.8, 0.15, 16.0, 0xe2ddd4, false, false);
+        connector.position.set(-23.2, -0.025, 0.0);
+        ctx.dynamicGroup.add(annexSidewalk, annexSlab, connector);
+      }
+
+      for (const slot of getYardSlots(yardExp)) {
+        const pos = getSlotWorldPos(slot.slotId);
+        const node = nodeBySlot.get(slot.slotId);
+        const unlocked = st.unlockedSlots.includes(slot.slotId);
+        const bp = node ? BLUEPRINTS[node.blueprintId] : null;
+        const isSelected =
+          slot.slotId === selectedSlotId || (node && node.id === selectedNodeId);
+
+        const padGroup = new THREE.Group();
+        padGroup.position.set(pos.x, 0.06, pos.z);
+        ctx.dynamicGroup.add(padGroup);
+
+        const padColor = !unlocked ? 0x9c9694 : !node ? 0xfaf6ee : 0xf2eee6;
+        const pad = inkedBox(YARD_PAD_W, 0.12, YARD_PAD_D, padColor, false, true);
+        pad.position.y = 0.06;
+        padGroup.add(pad);
+
+        const padHit = new THREE.Mesh(
+          new THREE.BoxGeometry(YARD_PAD_W - 0.12, node ? 2.4 : 0.9, YARD_PAD_D - 0.12),
+          new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+        );
+        padHit.position.y = node ? 1.25 : 0.5;
+        padHit.userData = { pickType: 'SLOT', slotId: slot.slotId };
+        padGroup.add(padHit);
+        ctx.pickables.push(padHit);
+
+        const stripe = inkedBox(0.22, 0.03, YARD_PAD_D - 0.4, 0xfacc15, false, false);
+        stripe.position.set(YARD_PAD_W / 2 - 0.2, 0.13, 0);
+        padGroup.add(stripe);
+
+        const isYardMoveTarget =
+          Boolean(movingFromNode) &&
+          unlocked &&
+          (movingFromZone === 'OUTDOOR' || movingFromZone === 'BOTH') &&
+          slot.slotId !== movingFromNode?.slotId &&
+          !node?.moving &&
+          (!node ||
+            BLUEPRINTS[node.blueprintId]?.zone === 'BOTH' ||
+            BLUEPRINTS[node.blueprintId]?.zone ===
+              getSlotMeta(movingFromNode!.slotId)?.zone);
+        if (isSelected || isYardMoveTarget) {
+          const border = new THREE.Mesh(
+            new THREE.BoxGeometry(YARD_PAD_W + 0.3, 0.15, YARD_PAD_D + 0.3),
+            new THREE.MeshBasicMaterial({
+              color: isYardMoveTarget ? 0x10b981 : 0x0284c7,
+              transparent: true,
+              opacity: isYardMoveTarget ? 0.55 : 0.45,
+            })
+          );
+          border.position.y = 0.14;
+          padGroup.add(border);
+        }
+
+        if (!unlocked) {
+          const cone = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.62, 32), toonMat(0xf97316));
+          cone.position.set(-0.7, 0.42, 0.3);
+          const cone2 = cone.clone();
+          cone2.position.set(0.7, 0.42, -0.4);
+          padGroup.add(cone, cone2);
+        } else if (node?.moving) {
+          const crate = inkedBox(1.2, 0.85, 1.1, 0xdba979);
+          crate.position.set(0, 0.54, 0);
+          padGroup.add(crate);
+        } else if (node && bp) {
+          const { unit, cats, spinner } = createOutdoorFacility(
+            bp.kind,
+            node.level,
+            bp.color,
+            bp.catBreed
+          );
+          unit.position.y = 0.12;
+          padGroup.add(unit);
+          if (spinner) ctx.spinners.push(spinner);
+          cats.forEach((rig, idx) => {
+            ctx.workCats.push({
+              rig,
+              nodeId: node.id,
+              phase: idx * 1.4 + slot.index,
+              baseY: 0,
+              isOutdoor: true,
+            });
+          });
+        }
+      }
+    }
+
+    // --- ANIMATED 3D MOVING CATS CARRYING CARDBOARD BOXES BETWEEN ROOMS! ---
+    for (const node of st.nodes) {
+      if (!node.moving) continue;
+      const bp = BLUEPRINTS[node.blueprintId];
+      if (!bp) continue;
+      const rawPts = buildCourierWaypoints(node.moving.fromSlotId, node.moving.toSlotId, viewedFloor);
+      if (rawPts.length < 2) continue;
+
+      let totalDist = 0;
+      for (let i = 0; i < rawPts.length - 1; i++) {
+        totalDist += Math.hypot(
+          rawPts[i + 1].x - rawPts[i].x,
+          rawPts[i + 1].y - rawPts[i].y,
+          rawPts[i + 1].z - rawPts[i].z
+        );
+      }
+
+      const moverCount = Math.min(3, getVisibleCatCount(node));
+      for (let mi = 0; mi < moverCount; mi++) {
+        // Cardboard brown moving box held overhead!
+        const rig = createChubbyCat(bp.catBreed, 'COURIER', '#d4a373');
+        rig.group.scale.setScalar(0.95);
+        ctx.dynamicGroup.add(rig.group);
+        ctx.moverCats.push({
+          rig,
+          nodeId: node.id,
+          waypoints: rawPts.map((p) => new THREE.Vector3(p.x, p.y + 0.08, p.z)),
+          totalDist,
+          offset: mi * 0.09,
+        });
+      }
+    }
+
+    // --- ANIMATED 3D COURIER CATS (NO CLUTTERED GROUND ROUTES!) ---
+    for (const edge of st.edges) {
+      const from = nodeById.get(edge.fromId);
+      const to = nodeById.get(edge.toId);
+      if (!from || !to) continue;
+
+      const rawPts = buildCourierWaypoints(from.slotId, to.slotId, viewedFloor);
+      if (rawPts.length < 2) continue;
+
+      let totalDist = 0;
+      for (let i = 0; i < rawPts.length - 1; i++) {
+        const dx = rawPts[i + 1].x - rawPts[i].x;
+        const dy = rawPts[i + 1].y - rawPts[i].y;
+        const dz = rawPts[i + 1].z - rawPts[i].z;
+        totalDist += Math.hypot(dx, dy, dz);
+      }
+
+      const resColor = RESOURCES[edge.resource]?.color ?? '#38bdf8';
+
+      // Spawn pairs of clickable 3D Courier Cats on opposite round-trip schedules!
+      // Lv.1 = 2 cats (Cat 0 delivers out while Cat 1 runs back), Lv.2+ = 4 cats!
+      const pairCount = edge.level >= 2 ? 2 : 1;
+      const courierCount = pairCount * 2;
+      const breeds = ['TABBY', 'GINGER', 'CALICO', 'SIAMESE'] as const;
+
+      for (let ci = 0; ci < courierCount; ci++) {
+        const key = `${edge.id}:${ci}`;
+        const saved = courierMemRef.current.get(key);
+        // Pair opposite schedules: even indices head outbound carrying box, odd indices run back empty
+        const isOutbound = ci % 2 === 0;
+        const pairIdx = Math.floor(ci / 2);
+        const phaseOffset = pairCount > 1 ? pairIdx * 0.5 : 0;
+        const initProgress = saved
+          ? saved.progress
+          : isOutbound
+          ? phaseOffset
+          : 1 - phaseOffset;
+        const initDir: 1 | -1 = saved ? saved.dir : isOutbound ? 1 : -1;
+        const initCarrying = saved ? saved.carrying : isOutbound;
+
+        const rig = createChubbyCat(breeds[ci % breeds.length], 'COURIER', resColor);
+        rig.group.scale.setScalar(0.88);
+        if (rig.crate) rig.crate.visible = initCarrying;
+
+        const catPick = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.52, 0.52, 1.35, 12),
+          new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+        );
+        catPick.name = 'courier-pick';
+        catPick.position.y = 0.68;
+        catPick.userData = { pickType: 'COURIER', edgeId: edge.id };
+        rig.group.add(catPick);
+        ctx.pickables.push(catPick);
+
+        ctx.dynamicGroup.add(rig.group);
+        ctx.couriers.push({
+          key,
+          rig,
+          edgeId: edge.id,
+          waypoints: rawPts.map((p) => new THREE.Vector3(p.x, p.y + 0.08, p.z)),
+          totalDist,
+          progress: initProgress,
+          dir: initDir,
+          carrying: initCarrying,
+          speed: 3.4,
+        });
+      }
+    }
+  }, [structureKey]);
+
+  const zoomBy = (mult: number) => {
+    camCtrlRef.current.zoom = Math.min(2.1, Math.max(0.45, camCtrlRef.current.zoom * mult));
+    setZoomPct(Math.round(camCtrlRef.current.zoom * 100));
+  };
+
+  const rotateBy = (deltaRad: number) => {
+    camCtrlRef.current.yaw += deltaRad;
+  };
+
+  const resetCamera = () => {
+    camCtrlRef.current = {
+      targetX: viewedFloor === 1 || viewedFloor === 'ALL' ? -3.0 : 1.2,
+      targetY:
+        viewedFloor === 'ALL'
+          ? ((state.floorsUnlocked - 1) * FLOOR_HEIGHT) / 2 + 1.4
+          : (viewedFloor - 1) * FLOOR_HEIGHT + 1.2,
+      targetZ: 0.2,
+      zoom: viewedFloor === 'ALL' ? Math.max(0.55, 0.92 - (state.floorsUnlocked - 1) * 0.1) : 0.95,
+      yaw: Math.PI / 4,
+    };
+    setZoomPct(Math.round(camCtrlRef.current.zoom * 100));
+  };
+
+  const nodeMap = useMemo(() => {
+    const m = new Map<string, NodeInstance>();
+    for (const n of state.nodes) m.set(n.id, n);
+    return m;
+  }, [state.nodes]);
+
+  const edgeMap = useMemo(() => {
+    const m = new Map<string, Edge>();
+    for (const e of state.edges) m.set(e.id, e);
+    return m;
+  }, [state.edges]);
+
+  const movingNode = movingFromNodeId ? nodeMap.get(movingFromNodeId) : null;
+  const movingZone = movingNode ? BLUEPRINTS[movingNode.blueprintId]?.zone ?? null : null;
+
+  return (
+    <div className="iso-viewport">
+      {/* 3D WebGL Canvas Mount */}
+      <div ref={mountRef} className="iso-canvas-mount" />
+
+      {/* Move / Swap Mode Banner */}
+      {movingNode && (
+        <div className="board-banner">
+          <span>
+            📦 MOVING <strong>{movingNode.label}</strong> — Click any highlighted{' '}
+            {movingZone === 'OUTDOOR' ? 'outdoor lot' : 'room (any floor!)'} to move or swap for FREE
+          </span>
+          <button className="btn-xs" onClick={onCancelMove}>
+            Cancel
+          </button>
+        </div>
+      )}
+
+      {/* Crisp 2D Screen-Projected Room & Route Badges (anchored on room doorway/edge, never covering cats!) */}
+      <div className="iso-overlay-layer" style={{ opacity: showLabels ? 1 : 0, pointerEvents: showLabels ? undefined : 'none' }}>
+        {overlayItems.map((item) => {
+          if (item.kind === 'NODE' && item.nodeId) {
+            const node = nodeMap.get(item.nodeId);
+            if (!node) return null;
+            const bp = BLUEPRINTS[node.blueprintId];
+            const meta = getSlotMeta(node.slotId);
+            const cats = getVisibleCatCount(node);
+            const isSel = node.id === selectedNodeId;
+            const isMoveTarget =
+              Boolean(movingNode) &&
+              node.id !== movingNode?.id &&
+              !node.moving &&
+              (movingZone === 'BOTH' || movingZone === meta?.zone) &&
+              (bp?.zone === 'BOTH' || bp?.zone === getSlotMeta(movingNode!.slotId)?.zone);
+            const bufferTag =
+              bp?.kind === 'WAREHOUSE' && node.storedResource
+                ? ` [${RESOURCES[node.storedResource].short}]`
+                : '';
+
+            const moodIcon = node.moving
+              ? '📦'
+              : node.status === 'STARVED_INPUT'
+              ? '❓'
+              : node.status === 'BLOCKED_OUTPUT'
+              ? '📦!'
+              : node.status === 'NO_CASH'
+              ? '💸'
+              : node.status === 'RULE_PAUSED' || node.status === 'IDLE'
+              ? '💤'
+              : null;
+
+            const roleEmoji =
+              bp?.kind === 'SELLER'
+                ? '💰'
+                : bp?.kind === 'PROCESSOR'
+                ? '⚙️'
+                : bp?.kind === 'AI_HUB'
+                ? '⚡'
+                : bp?.kind === 'WAREHOUSE'
+                ? '📦'
+                : bp?.kind === 'GENERATOR'
+                ? '🔋'
+                : '🚚';
+
+            return (
+              <div
+                key={item.key}
+                ref={(el) => {
+                  if (el) overlayRefs.current.set(item.key, el);
+                  else overlayRefs.current.delete(item.key);
+                }}
+                className={`iso-tag node-tag role-${bp?.kind.toLowerCase() ?? 'other'} ${
+                  isSel ? 'selected' : ''
+                } ${isMoveTarget ? 'target-valid' : ''}`}
+                style={{ borderColor: isMoveTarget ? '#10b981' : bp?.color }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (movingNode) {
+                    if (isMoveTarget) onCompleteMove(movingNode.id, node.slotId);
+                    else onCancelMove();
+                  } else {
+                    onSelectNode(node.id);
+                  }
+                }}
+              >
+                <div className="iso-tag-top">
+                  <span className="room-num" style={{ backgroundColor: bp?.color }}>
+                    {roleEmoji} {meta?.label}
+                  </span>
+                  <span className="tag-name">
+                    {node.label}
+                    {bufferTag}
+                  </span>
+                  {node.rules.aiManaged && state.activeAiTier > 0 && (
+                    <span className="tag-ai">AI</span>
+                  )}
+                  {moodIcon && <span className="tag-mood">{moodIcon}</span>}
+                </div>
+                <div className="iso-tag-sub">
+                  {node.moving ? (
+                    <span style={{ color: '#b45309' }}>
+                      Moving... {Math.round(node.moving.progress * 100)}%
+                    </span>
+                  ) : (
+                    <>
+                      <span>🐱×{cats} · Lv.{node.level}</span>
+                      <span className={node.netCashPerSec >= 0 ? 'pos' : 'neg'}>
+                        {node.netCashPerSec >= 0 ? '+' : '-'}${Math.abs(node.netCashPerSec).toFixed(1)}/s
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          }
+
+          if (item.kind === 'EMPTY' && item.slotId) {
+            const meta = getSlotMeta(item.slotId);
+            const isSel = item.slotId === selectedSlotId;
+            const isMoveTarget =
+              Boolean(movingNode) && (movingZone === 'BOTH' || meta?.zone === movingZone);
+            return (
+              <div
+                key={item.key}
+                ref={(el) => {
+                  if (el) overlayRefs.current.set(item.key, el);
+                  else overlayRefs.current.delete(item.key);
+                }}
+                className={`iso-tag empty-tag ${isSel ? 'selected' : ''} ${
+                  isMoveTarget ? 'target-valid' : ''
+                }`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (movingNode) {
+                    if (isMoveTarget) onCompleteMove(movingNode.id, item.slotId!);
+                    else onCancelMove();
+                  } else {
+                    onSelectSlot(item.slotId!);
+                  }
+                }}
+              >
+                <span className="room-num empty">{meta?.label}</span>
+                <span>{isMoveTarget ? '📦 MOVE HERE' : '+ BUILD'}</span>
+              </div>
+            );
+          }
+
+          if (item.kind === 'LOCKED' && item.slotId) {
+            const meta = getSlotMeta(item.slotId);
+            const cost = getSlotUnlockCost(item.slotId, state);
+            const canAfford = state.cash >= cost;
+            return (
+              <div
+                key={item.key}
+                ref={(el) => {
+                  if (el) overlayRefs.current.set(item.key, el);
+                  else overlayRefs.current.delete(item.key);
+                }}
+                className={`iso-tag locked-tag ${canAfford ? 'affordable' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (canAfford) {
+                    onUnlockSlot(item.slotId!);
+                    onSelectSlot(item.slotId!);
+                  } else {
+                    onSelectSlot(item.slotId!);
+                  }
+                }}
+              >
+                <span>🔧 {meta?.label}</span>
+                <strong>${cost.toLocaleString()}</strong>
+              </div>
+            );
+          }
+
+          if (item.kind === 'EDGE' && item.edgeId) {
+            const edge = edgeMap.get(item.edgeId);
+            if (!edge) return null;
+            const res = RESOURCES[edge.resource];
+            const isSel = edge.id === selectedEdgeId;
+            return (
+              <div
+                key={item.key}
+                ref={(el) => {
+                  if (el) overlayRefs.current.set(item.key, el);
+                  else overlayRefs.current.delete(item.key);
+                }}
+                className={`iso-tag edge-tag ${isSel ? 'selected' : ''} ${
+                  edge.congested ? 'congested' : ''
+                }`}
+                style={{ borderColor: edge.congested ? '#ef4444' : res.color }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectEdge(edge.id);
+                }}
+              >
+                {edge.priority === 3 ? '▲ ' : edge.priority === 1 ? '▼ ' : ''}
+                <b style={{ color: res.color }}>{res.short}</b>{' '}
+                {edge.currentFlowPerSec.toFixed(1)}/{edge.capacityPerSec.toFixed(1)}
+              </div>
+            );
+          }
+
+          return null;
+        })}
+      </div>
+
+      {/* Floating Isometric Camera Controls */}
+      <div className="camera-hud">
+        <button className="btn-xs" onClick={() => zoomBy(0.84)} title="Zoom Out">
+          −
+        </button>
+        <span className="camera-zoom-lbl">{zoomPct}%</span>
+        <button className="btn-xs" onClick={() => zoomBy(1.19)} title="Zoom In">
+          +
+        </button>
+        <button className="btn-xs" onClick={() => rotateBy(-Math.PI / 6)} title="Rotate Left">
+          ⟲
+        </button>
+        <button className="btn-xs" onClick={() => rotateBy(Math.PI / 6)} title="Rotate Right">
+          ⟳
+        </button>
+        <button className="btn-xs" onClick={resetCamera} title="Reset Camera">
+          FIT
+        </button>
+        <button
+          className="btn-xs"
+          onClick={() => setShowLabels((v) => !v)}
+          title="Toggle floating room tags"
+        >
+          {showLabels ? 'TAGS ON' : 'TAGS OFF'}
+        </button>
+        <span className="camera-hint">
+          Drag to pan · Right-drag to rotate · Scroll to zoom
+        </span>
+      </div>
+    </div>
+  );
+};
