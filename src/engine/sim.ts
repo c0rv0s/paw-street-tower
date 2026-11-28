@@ -369,15 +369,15 @@ function addLog(
   text: string,
   tone: 'info' | 'good' | 'warn' | 'bad' = 'info'
 ) {
-  state.logs.unshift({
-    id: state.nextId++,
-    timeSec: Math.floor(state.simTimeSec),
-    text,
-    tone,
-  });
-  if (state.logs.length > 36) {
-    state.logs.pop();
-  }
+  state.logs = [
+    {
+      id: state.nextId++,
+      timeSec: Math.floor(state.simTimeSec),
+      text,
+      tone,
+    },
+    ...state.logs,
+  ].slice(0, 36);
 }
 
 function rollShock(nextId: number, unlockedTechs: TechStageId[] = []): MarketShock {
@@ -976,35 +976,38 @@ export function createInitialState(options?: { skipTutorial?: boolean }): SimSta
 }
 
 export function stepSimulation(prev: SimState, dtSec: number): SimState {
+  const nextTick = prev.tick + 1;
+  const recordHistory = nextTick % 10 === 0;
+
+  // Only clone arrays that are actually mutated on this tick (huge GC reduction at 2x/4x speed!)
+  const nextMarket = {} as SimState['market'];
+  for (const key in prev.market) {
+    const rId = key as ResourceId;
+    const v = prev.market[rId];
+    nextMarket[rId] = recordHistory ? { ...v, history: [...v.history] } : { ...v };
+  }
+
+  const cloneRules = prev.activeAiTier > 0 && nextTick % 5 === 0;
   const state: SimState = {
     ...prev,
-    tick: prev.tick + 1,
+    tick: nextTick,
     simTimeSec: prev.simTimeSec + dtSec,
-    unlockedSlots: [...prev.unlockedSlots],
-    unlockedTechs: [...(prev.unlockedTechs ?? [])],
     nodes: prev.nodes.map((n) => ({
       ...n,
       inventory: { ...n.inventory },
-      rules: { ...n.rules },
+      rules: cloneRules ? { ...n.rules } : n.rules,
       moving: n.moving ? { ...n.moving } : null,
     })),
     edges: prev.edges.map((e) => ({ ...e })),
-    market: Object.fromEntries(
-      Object.entries(prev.market).map(([k, v]) => [k, { ...v, history: [...v.history] }])
-    ) as SimState['market'],
+    market: nextMarket,
     activeShock: prev.activeShock ? { ...prev.activeShock } : null,
     upcomingShock: prev.upcomingShock ? { ...prev.upcomingShock } : null,
     contracts: prev.contracts.map((c) => ({ ...c })),
-    upgrades: [...prev.upgrades],
-    completedMilestones: [...prev.completedMilestones],
-    telemetry: [...prev.telemetry],
+    completedMilestones: recordHistory ? [...prev.completedMilestones] : prev.completedMilestones,
+    telemetry: recordHistory ? [...prev.telemetry] : prev.telemetry,
     stats: { ...prev.stats, elapsedSimSec: prev.stats.elapsedSimSec + dtSec },
-    logs: [...prev.logs],
-    tutorial: {
-      ...prev.tutorial,
-      seenGuides: [...(prev.tutorial?.seenGuides ?? [])],
-      pendingGuides: [...(prev.tutorial?.pendingGuides ?? [])],
-    },
+    logs: prev.logs,
+    tutorial: prev.tutorial,
   };
 
   const nodeMap = new Map<string, NodeInstance>();
@@ -1039,7 +1042,6 @@ export function stepSimulation(prev: SimState, dtSec: number): SimState {
   }
 
   // 2. Market step
-  const recordHistory = state.tick % 10 === 0;
   stepMarket(state.market, RESOURCES, state.activeShock, dtSec, recordHistory);
 
   // 2.5. Advance any active Room Moves (cats carrying boxes between rooms!)

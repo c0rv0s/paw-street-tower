@@ -6,6 +6,7 @@ import {
   inkedBox,
   toonMat,
 } from './catModels';
+import { bakeStaticGroup } from './meshBatcher';
 
 export interface CityVehicle {
   mesh: THREE.Group;
@@ -463,12 +464,13 @@ export function createCityEnvironment(): CityEnvironmentResult {
   );
   fBowl.position.set(-2.5, 1.35, -18.6);
   const fountainWater = new THREE.Mesh(
-    new THREE.SphereGeometry(0.32, 16, 14),
+    new THREE.SphereGeometry(0.32, 12, 10),
     new THREE.MeshBasicMaterial({ color: 0xe0f2fe })
   );
   fountainWater.scale.set(1.1, 1.45, 1.1);
   fountainWater.position.set(-2.5, 1.75, -18.6);
-  group.add(pondRim, pondWater, fBase, fStem, fBowl, fountainWater);
+  fountainWater.userData.noBatch = true;
+  group.add(pondRim, pondWater, fBase, fStem, fBowl);
 
   for (const [lx, lz] of [
     [-4.6, -17.3],
@@ -1307,13 +1309,19 @@ export function createCityEnvironment(): CityEnvironmentResult {
     group.add(tr);
   }
 
+  // Bake ALL ~4,500 static city meshes (buildings, windows, roads, dashes, park, trees) into ~4 draw calls!
+  const bakedCity = bakeStaticGroup(group, { disposeSource: true });
+  bakedCity.add(fountainWater);
+
   // =========================================================================
-  // 8) CRUISING NEIGHBORHOOD TRAFFIC (Wraps cleanly OUTSIDE camera bounds!)
+  // 8) CRUISING NEIGHBORHOOD TRAFFIC (Each car baked into 2 draw calls!)
   // =========================================================================
-  const yellowTaxi = createTinyCar(0xfacc15);
+  const makeBakedCar = (color: number) => bakeStaticGroup(createTinyCar(color), { disposeSource: true });
+
+  const yellowTaxi = makeBakedCar(0xfacc15);
   yellowTaxi.position.set(19.5, 0, -28);
   yellowTaxi.rotation.y = -Math.PI / 2;
-  group.add(yellowTaxi);
+  bakedCity.add(yellowTaxi);
   vehicles.push({
     mesh: yellowTaxi,
     axis: 'z',
@@ -1323,10 +1331,10 @@ export function createCityEnvironment(): CityEnvironmentResult {
     speed: 4.0,
   });
 
-  const coralCar = createTinyCar(0xf472b6);
+  const coralCar = makeBakedCar(0xf472b6);
   coralCar.position.set(21.5, 0, 24);
   coralCar.rotation.y = Math.PI / 2;
-  group.add(coralCar);
+  bakedCity.add(coralCar);
   vehicles.push({
     mesh: coralCar,
     axis: 'z',
@@ -1336,10 +1344,10 @@ export function createCityEnvironment(): CityEnvironmentResult {
     speed: 3.4,
   });
 
-  const westCar = createTinyCar(0x818cf8);
+  const westCar = makeBakedCar(0x818cf8);
   westCar.position.set(-40.5, 0, -18);
   westCar.rotation.y = -Math.PI / 2;
-  group.add(westCar);
+  bakedCity.add(westCar);
   vehicles.push({
     mesh: westCar,
     axis: 'z',
@@ -1349,9 +1357,9 @@ export function createCityEnvironment(): CityEnvironmentResult {
     speed: 3.6,
   });
 
-  const northVan = createTinyCar(0x34d399);
+  const northVan = makeBakedCar(0x34d399);
   northVan.position.set(-28, 0, -28.0);
-  group.add(northVan);
+  bakedCity.add(northVan);
   vehicles.push({
     mesh: northVan,
     axis: 'x',
@@ -1361,10 +1369,10 @@ export function createCityEnvironment(): CityEnvironmentResult {
     speed: 3.8,
   });
 
-  const southSedan = createTinyCar(0xfb923c);
+  const southSedan = makeBakedCar(0xfb923c);
   southSedan.position.set(22, 0, 35.0);
   southSedan.rotation.y = Math.PI;
-  group.add(southSedan);
+  bakedCity.add(southSedan);
   vehicles.push({
     mesh: southSedan,
     axis: 'x',
@@ -1374,5 +1382,5 @@ export function createCityEnvironment(): CityEnvironmentResult {
     speed: 3.5,
   });
 
-  return { group, vehicles, fountainWater };
+  return { group: bakedCity, vehicles, fountainWater };
 }

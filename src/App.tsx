@@ -473,7 +473,7 @@ export const App: React.FC = () => {
 
         <div className="controls">
           <button
-            className={`btn-xs ${affordableResearchCount > 0 ? 'btn-primary' : ''}`}
+            className={`btn-xs btn-fixed-research ${affordableResearchCount > 0 ? 'btn-primary' : ''}`}
             onClick={() => setShowUpgrades(true)}
             title="Research New Tech Stages & Office Perks"
           >
@@ -481,7 +481,7 @@ export const App: React.FC = () => {
           </button>
 
           <button
-            className={`btn-xs ${jammedRouteCount > 0 ? 'btn-warn' : ''}`}
+            className={`btn-xs btn-fixed-routes ${jammedRouteCount > 0 ? 'btn-warn' : ''}`}
             onClick={() => setShowCouriers(true)}
             title="Manage & Upgrade Courier Cat Delivery Routes"
           >

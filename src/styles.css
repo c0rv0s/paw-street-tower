@@ -107,6 +107,28 @@ body,
   white-space: nowrap;
 }
 
+.btn-fixed-research {
+  width: 108px;
+  text-align: center;
+}
+
+.btn-fixed-routes {
+  width: 78px;
+  text-align: center;
+}
+
+.owned-pill {
+  display: inline-block;
+  font-size: 8.5px;
+  font-weight: 900;
+  color: #1e40af;
+  background: #dbeafe;
+  border: 1px solid #93c5fd;
+  padding: 0 5px;
+  border-radius: 99px;
+  line-height: 1.4;
+}
+
 @media (max-width: 1260px) {
   .brand-tag {
     display: none;

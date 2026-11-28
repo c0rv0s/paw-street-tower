@@ -79,10 +79,12 @@ export const Inspector: React.FC<InspectorProps> = ({
   const [indoorTab, setIndoorTab] = useState<IndoorTab>('CRAFT');
   const aiUnlocked = hasTech(state, 'TECH_QUANT_AI');
 
-  // Set of all resources currently produced/imported somewhere on campus (for smart hints!)
-  const producedOnCampus = useMemo(() => {
+  // Set of all resources currently produced/imported somewhere on campus + owned counts per blueprint!
+  const { producedOnCampus, builtCounts } = useMemo(() => {
     const set = new Set<ResourceId>();
+    const counts = new Map<string, number>();
     for (const n of state.nodes) {
+      counts.set(n.blueprintId, (counts.get(n.blueprintId) ?? 0) + 1);
       const bp = BLUEPRINTS[n.blueprintId];
       if (!bp) continue;
       if ((bp.kind === 'IMPORTER' || bp.kind === 'GENERATOR') && bp.resource) {
@@ -91,7 +93,7 @@ export const Inspector: React.FC<InspectorProps> = ({
         set.add(bp.recipe.output);
       }
     }
-    return set;
+    return { producedOnCampus: set, builtCounts: counts };
   }, [state.nodes]);
 
   // 1) COURIER CAT / AUTO-ROUTE INSPECTOR
@@ -217,6 +219,7 @@ export const Inspector: React.FC<InspectorProps> = ({
           const isTutTarget = tutorialHighlight?.blueprintId === bp.id;
           const res = bp.resource ? RESOURCES[bp.resource] : null;
           const resLabel = res ? `${res.name} (${res.short})` : '';
+          const ownedCount = builtCounts.get(bp.id) ?? 0;
           return (
             <button
               key={bp.id}
@@ -233,6 +236,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                       {res.short}
                     </span>
                   )}
+                  {ownedCount > 0 && <span className="owned-pill">×{ownedCount}</span>}
                 </strong>
                 <span className="bp-cost">${bp.buildCost.toLocaleString()}</span>
               </div>
@@ -375,6 +379,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                       const ready = missing.length === 0;
                       const isTutTarget = tutorialHighlight?.blueprintId === bp.id;
                       const outRes = bp.recipe ? RESOURCES[bp.recipe.output] : null;
+                      const ownedCount = builtCounts.get(bp.id) ?? 0;
                       return (
                         <button
                           key={bp.id}
@@ -394,6 +399,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                                   {outRes.short}
                                 </span>
                               )}
+                              {ownedCount > 0 && <span className="owned-pill">×{ownedCount}</span>}
                             </strong>
                             <span className="bp-cost">${bp.buildCost.toLocaleString()}</span>
                           </div>
@@ -434,6 +440,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                 const isMade = bp.resource ? producedOnCampus.has(bp.resource) : false;
                 const isTutTarget = tutorialHighlight?.blueprintId === bp.id;
                 const sellRes = bp.resource ? RESOURCES[bp.resource] : null;
+                const ownedCount = builtCounts.get(bp.id) ?? 0;
                 return (
                   <button
                     key={bp.id}
@@ -453,6 +460,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                             {sellRes.short}
                           </span>
                         )}
+                        {ownedCount > 0 && <span className="owned-pill">×{ownedCount}</span>}
                       </strong>
                       <span className="bp-cost">${bp.buildCost.toLocaleString()}</span>
                     </div>
@@ -476,6 +484,7 @@ export const Inspector: React.FC<InspectorProps> = ({
             <div className="bp-list">
               {storeList.map((bp) => {
                 const canAfford = state.cash >= bp.buildCost;
+                const ownedCount = builtCounts.get(bp.id) ?? 0;
                 return (
                   <button
                     key={bp.id}
@@ -485,7 +494,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                     onClick={() => onBuildInSlot(bp.id, selectedSlotId)}
                   >
                     <div className="bp-top">
-                      <strong>{bp.name} (Indoor Room)</strong>
+                      <strong className="bp-name-row">
+                        {bp.name} (Indoor Room)
+                        {ownedCount > 0 && <span className="owned-pill">×{ownedCount}</span>}
+                      </strong>
                       <span className="bp-cost">${bp.buildCost.toLocaleString()}</span>
                     </div>
                     <div className="bp-desc">
@@ -501,6 +513,7 @@ export const Inspector: React.FC<InspectorProps> = ({
             <div className="bp-list">
               {aiList.map((bp) => {
                 const canAfford = state.cash >= bp.buildCost;
+                const ownedCount = builtCounts.get(bp.id) ?? 0;
                 return (
                   <button
                     key={bp.id}
@@ -510,7 +523,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                     onClick={() => onBuildInSlot(bp.id, selectedSlotId)}
                   >
                     <div className="bp-top">
-                      <strong>{bp.name}</strong>
+                      <strong className="bp-name-row">
+                        {bp.name}
+                        {ownedCount > 0 && <span className="owned-pill">×{ownedCount}</span>}
+                      </strong>
                       <span className="bp-cost">${bp.buildCost.toLocaleString()}</span>
                     </div>
                     <div className="bp-desc">

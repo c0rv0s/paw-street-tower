@@ -24,6 +24,7 @@ import {
   YARD_PAD_W,
 } from '../three/layout';
 import {
+  basicMat,
   CatMeshRig,
   createChubbyCat,
   createIndoorStorageRoom,
@@ -36,6 +37,53 @@ import {
   toonMat,
 } from '../three/catModels';
 import { createCityEnvironment, TOWN_BOUNDS } from '../three/cityEnvironment';
+import { bakeStaticGroup, disposeGroupGeometries } from '../three/meshBatcher';
+
+// Shared static geometries & materials for click hitboxes, selection highlights, and glass shafts
+// (zero per-room/per-click allocations or GPU memory leaks!)
+function makeSharedGeo<T extends THREE.BufferGeometry>(g: T): T {
+  g.userData.shared = true;
+  return g;
+}
+
+const SHARED_HIT_MAT = new THREE.MeshBasicMaterial({
+  transparent: true,
+  opacity: 0,
+  depthWrite: false,
+});
+const SHARED_ROOM_HIT_GEO = makeSharedGeo(
+  new THREE.BoxGeometry(ROOM_W - 0.18, 1.35, ROOM_D - 0.18)
+);
+const SHARED_PAD_HIT_TALL_GEO = makeSharedGeo(
+  new THREE.BoxGeometry(YARD_PAD_W - 0.12, 2.4, YARD_PAD_D - 0.12)
+);
+const SHARED_PAD_HIT_SHORT_GEO = makeSharedGeo(
+  new THREE.BoxGeometry(YARD_PAD_W - 0.12, 0.9, YARD_PAD_D - 0.12)
+);
+const SHARED_COURIER_PICK_GEO = makeSharedGeo(
+  new THREE.CylinderGeometry(0.52, 0.52, 1.35, 8)
+);
+const SHARED_ROOM_SEL_GEO = makeSharedGeo(
+  new THREE.BoxGeometry(ROOM_W + 0.25, 0.14, ROOM_D + 0.25)
+);
+const SHARED_PAD_SEL_GEO = makeSharedGeo(
+  new THREE.BoxGeometry(YARD_PAD_W + 0.3, 0.15, YARD_PAD_D + 0.3)
+);
+const SHARED_SEL_MAT = new THREE.MeshBasicMaterial({
+  color: 0x0284c7,
+  transparent: true,
+  opacity: 0.45,
+});
+const SHARED_MOVE_MAT = new THREE.MeshBasicMaterial({
+  color: 0x10b981,
+  transparent: true,
+  opacity: 0.55,
+});
+const SHARED_SHAFT_GLASS_MAT = new THREE.MeshToonMaterial({
+  color: 0xbae6fd,
+  transparent: true,
+  opacity: 0.36,
+});
 
 export interface IsoOffice3DProps {
   state: SimState;
@@ -121,6 +169,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
   const mountRef = useRef<HTMLDivElement>(null);
   const overlayRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const lastTagPosRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const overlayDirtyRef = useRef(true);
   const courierMemRef = useRef<Map<string, { progress: number; dir: 1 | -1; carrying: boolean }>>(
     new Map()
   );
@@ -128,6 +177,24 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
 
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  // Cached lookup maps rebuilt only when React receives new nodes/edges (zero allocations inside 60fps loop!)
+  const nodeMap = useMemo(() => {
+    const m = new Map<string, NodeInstance>();
+    for (const n of state.nodes) m.set(n.id, n);
+    return m;
+  }, [state.nodes]);
+
+  const edgeMap = useMemo(() => {
+    const m = new Map<string, Edge>();
+    for (const e of state.edges) m.set(e.id, e);
+    return m;
+  }, [state.edges]);
+
+  const nodeMapRef = useRef(nodeMap);
+  nodeMapRef.current = nodeMap;
+  const edgeMapRef = useRef(edgeMap);
+  edgeMapRef.current = edgeMap;
   const propsRef = useRef({
     viewedFloor,
     selectedNodeId,
@@ -205,7 +272,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
         : (minTZ + maxTZ) * 0.5;
   };
 
-  // Structural fingerprint (includes moving state start/end so packed boxes & moving cats build cleanly!)
+  // Structural fingerprint — EXCLUDES selection/move UI state so clicking a room NEVER rebuilds 3D meshes!
   const structureKey = useMemo(() => {
     const nodeSig = state.nodes
       .map(
@@ -219,7 +286,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       .map((e) => `${e.id}:${e.fromId}->${e.toId}:${e.resource}:${e.level}`)
       .join('|');
     const slotSig = state.unlockedSlots.slice().sort().join(',');
-    return `${state.floorsUnlocked}#${state.yardExpansions ?? 1}#${viewedFloor}#${slotSig}#${nodeSig}#${edgeSig}#${selectedSlotId ?? ''}#${selectedNodeId ?? ''}#${selectedEdgeId ?? ''}#${movingFromNodeId ?? ''}`;
+    return `${state.floorsUnlocked}#${state.yardExpansions ?? 1}#${viewedFloor}#${slotSig}#${nodeSig}#${edgeSig}`;
   }, [
     state.floorsUnlocked,
     state.yardExpansions,
@@ -227,10 +294,6 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     state.nodes,
     state.edges,
     viewedFloor,
-    selectedSlotId,
-    selectedNodeId,
-    selectedEdgeId,
-    movingFromNodeId,
   ]);
 
   // Compute list of floating 2D screen-projected tags for current view
@@ -314,6 +377,9 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
 
   const overlayItemsRef = useRef(overlayItems);
   overlayItemsRef.current = overlayItems;
+  useEffect(() => {
+    overlayDirtyRef.current = true;
+  }, [overlayItems, showLabels]);
 
   // Three.js scene/group refs
   const threeRef = useRef<{
@@ -321,6 +387,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     camera: THREE.OrthographicCamera;
     renderer: THREE.WebGLRenderer;
     dynamicGroup: THREE.Group;
+    highlightGroup: THREE.Group;
     pickables: THREE.Object3D[];
     workCats: AnimatedWorkCat[];
     couriers: AnimatedCourier[];
@@ -328,7 +395,6 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     ambientCats: AmbientCat[];
     spinners: THREE.Object3D[];
     elevatorCars: THREE.Mesh[];
-    edgeMeshes: Map<string, THREE.Mesh>;
   } | null>(null);
 
   // Center camera smoothly when switching viewedFloor
@@ -372,10 +438,12 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     );
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.setSize(w, h);
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
     renderer.toneMapping = THREE.NoToneMapping;
     container.appendChild(renderer.domElement);
 
@@ -389,17 +457,19 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     const sun = new THREE.DirectionalLight(0xfffaf0, 1.25);
     sun.position.set(22, 38, 20);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.mapSize.set(1024, 1024);
     sun.shadow.camera.left = -38;
     sun.shadow.camera.right = 38;
     sun.shadow.camera.top = 38;
     sun.shadow.camera.bottom = -38;
-    sun.shadow.bias = -0.0005;
+    sun.shadow.bias = -0.0008;
     scene.add(sun);
 
-    // --- STATIC WORLD CAMPUS GROUNDS & SURROUNDING PASTEL CITY ---
+    // --- STATIC WORLD CAMPUS GROUNDS & SURROUNDING PASTEL CITY (BATCHED INTO ~8 DRAW CALLS!) ---
     const staticGroup = new THREE.Group();
     scene.add(staticGroup);
+
+    const campusBuild = new THREE.Group();
 
     // Bright cheerful spring meadow lawn (generous backdrop around the extended city)
     const grass = new THREE.Mesh(
@@ -409,34 +479,30 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     grass.rotation.x = -Math.PI / 2;
     grass.position.y = -0.08;
     grass.receiveShadow = true;
-    staticGroup.add(grass);
+    campusBuild.add(grass);
 
     // Sunny cream-peach sidewalk around expanded building & outdoor yard
     const sidewalk = inkedBox(42, 0.14, 20.4, 0xffe8cb, false, true);
     sidewalk.position.set(-4.5, -0.06, 0.0);
-    staticGroup.add(sidewalk);
+    campusBuild.add(sidewalk);
 
     // Clean bright concrete industrial yard slab (West Lot)
     const yardSlab = inkedBox(12.6, 0.16, 16.4, 0xebe8e1, false, true);
     yardSlab.position.set(-16.9, -0.02, 0.0);
-    staticGroup.add(yardSlab);
+    campusBuild.add(yardSlab);
 
     // Front asphalt street extending past TOWN_BOUNDS (dashes skip every cross-street intersection!)
     const street = inkedBox(212, 0.1, 4.4, 0xb0bac8, false, false);
     street.position.set(-5, -0.07, 13.0);
-    staticGroup.add(street);
+    campusBuild.add(street);
 
     const nsRoadXs = [-68.5, -41.5, 20.5, 50.5];
     for (let sx = -104; sx <= 94; sx += 3.6) {
       if (nsRoadXs.some((nx) => Math.abs(sx - nx) < 3.4)) continue;
       const dash = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.02, 0.2), toonMat(0xfffdf7));
       dash.position.set(sx, -0.01, 13.0);
-      staticGroup.add(dash);
+      campusBuild.add(dash);
     }
-
-    // Airy surrounding neighborhood: Paw Park behind the office, cross streets, pastel blocks & skyline!
-    const cityEnv = createCityEnvironment();
-    staticGroup.add(cityEnv.group);
 
     // Campus edge trees framing the office & yard (all clear of West Annex, East Road, and Paw Park!)
     const treeCoords: [number, number, number][] = [
@@ -450,28 +516,36 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     for (const [tx, tz, sc] of treeCoords) {
       const tree = createPuffyTree(sc);
       tree.position.set(tx, 0, tz);
-      staticGroup.add(tree);
+      campusBuild.add(tree);
     }
 
-    // Two cute animated street cars cruising back & forth along Main Street!
-    const carRed = createTinyCar(0xef5b5b);
+    staticGroup.add(bakeStaticGroup(campusBuild, { disposeSource: true }));
+
+    // Airy surrounding neighborhood (already baked into ~4 static draw calls + baked cars!)
+    const cityEnv = createCityEnvironment();
+    staticGroup.add(cityEnv.group);
+
+    // Two cute animated street cars cruising back & forth along Main Street (baked into 2 draw calls each!)
+    const carRed = bakeStaticGroup(createTinyCar(0xef5b5b), { disposeSource: true });
     carRed.position.set(-24, 0, 12.0);
     staticGroup.add(carRed);
 
-    const carMint = createTinyCar(0x4ea8de);
+    const carMint = bakeStaticGroup(createTinyCar(0x4ea8de), { disposeSource: true });
     carMint.position.set(24, 0, 14.0);
     carMint.rotation.y = Math.PI;
     staticGroup.add(carMint);
 
-    // Dynamic building/cats group
+    // Dynamic building/cats group + fast independent selection highlight group
     const dynamicGroup = new THREE.Group();
-    scene.add(dynamicGroup);
+    const highlightGroup = new THREE.Group();
+    scene.add(dynamicGroup, highlightGroup);
 
     threeRef.current = {
       scene,
       camera,
       renderer,
       dynamicGroup,
+      highlightGroup,
       pickables: [],
       workCats: [],
       couriers: [],
@@ -479,7 +553,6 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       ambientCats: [],
       spinners: [],
       elevatorCars: [],
-      edgeMeshes: new Map(),
     };
     clampCamera();
     setZoomPct(Math.round(camCtrlRef.current.zoom * 100));
@@ -508,9 +581,14 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       }
     };
 
+    let lastHoverCheckMs = 0;
+
     const onPointerMove = (e: PointerEvent) => {
       if (dragMode === 'NONE') {
-        // Live hover cursor feedback over clickable rooms / pads / routes
+        // Throttled live hover cursor feedback (20 Hz max -> zero mouse-move jank!)
+        const nowMs = performance.now();
+        if (nowMs - lastHoverCheckMs < 50) return;
+        lastHoverCheckMs = nowMs;
         if (threeRef.current && e.target === renderer.domElement) {
           const rect = renderer.domElement.getBoundingClientRect();
           pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -626,14 +704,18 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       camera.updateProjectionMatrix();
       renderer.setSize(nw, nh);
       clampCamera();
+      overlayDirtyRef.current = true;
       setZoomPct(Math.round(camCtrlRef.current.zoom * 100));
     };
     const resizeObs = new ResizeObserver(onResize);
     resizeObs.observe(container);
 
-    // --- 60 FPS ANIMATION & PROJECTION LOOP ---
+    // --- 60 FPS ANIMATION & DIRTY-FLAGGED PROJECTION LOOP ---
     let rafId = 0;
     let lastTime = performance.now();
+    let lastShadowMs = 0;
+    let prevZoom = -1;
+    let prevCamSig = '';
     const tmpVec = new THREE.Vector3();
 
     const animate = (now: number) => {
@@ -646,16 +728,24 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
 
       // Update Isometric Camera position from target + yaw + zoom
       const c = camCtrlRef.current;
-      const dist = 34;
-      const elev = 28;
-      camera.position.set(
-        c.targetX + Math.sin(c.yaw) * dist,
-        c.targetY + elev,
-        c.targetZ + Math.cos(c.yaw) * dist
-      );
-      camera.lookAt(c.targetX, c.targetY, c.targetZ);
-      camera.zoom = c.zoom;
-      camera.updateProjectionMatrix();
+      const camSig = `${c.targetX.toFixed(3)}|${c.targetY.toFixed(3)}|${c.targetZ.toFixed(3)}|${c.zoom.toFixed(4)}|${c.yaw.toFixed(4)}`;
+      const cameraMoved = camSig !== prevCamSig;
+      if (cameraMoved) {
+        prevCamSig = camSig;
+        const dist = 34;
+        const elev = 28;
+        camera.position.set(
+          c.targetX + Math.sin(c.yaw) * dist,
+          c.targetY + elev,
+          c.targetZ + Math.cos(c.yaw) * dist
+        );
+        camera.lookAt(c.targetX, c.targetY, c.targetZ);
+        if (c.zoom !== prevZoom) {
+          prevZoom = c.zoom;
+          camera.zoom = c.zoom;
+          camera.updateProjectionMatrix();
+        }
+      }
 
       // Street cars & neighborhood city traffic cruising (wrapping outside camera bounds)!
       carRed.position.x += dt * 4.2;
@@ -683,10 +773,8 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
 
       const ctx = threeRef.current;
       if (ctx) {
-        const nodeMap = new Map<string, NodeInstance>();
-        for (const n of st.nodes) nodeMap.set(n.id, n);
-        const edgeMap = new Map<string, Edge>();
-        for (const e of st.edges) edgeMap.set(e.id, e);
+        const nodeMap = nodeMapRef.current;
+        const edgeMap = edgeMapRef.current;
 
         // Animate working cats inside rooms & outdoor facilities (hide cats when "Cats On Duty" is turned off!)
         for (const wc of ctx.workCats) {
@@ -896,43 +984,44 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
           ac.rig.rightLeg.rotation.x = -Math.sin(step) * 0.55;
           ac.rig.tail.rotation.y = Math.sin(t * 6) * 0.4;
         }
+      }
 
-        // Update edge congestion highlight live
-        for (const [edgeId, mesh] of ctx.edgeMeshes.entries()) {
-          const edge = edgeMap.get(edgeId);
-          if (!edge) continue;
-          const mat = mesh.material as THREE.MeshBasicMaterial;
-          if (edge.congested) {
-            mat.color.setHex(0xef4444);
-            mat.opacity = 0.92;
-          }
-        }
+      // Refresh shadow map at ~8 Hz (huge GPU win over 60 Hz shadow passes while keeping live shadows!)
+      if (now - lastShadowMs > 125) {
+        renderer.shadowMap.needsUpdate = true;
+        lastShadowMs = now;
       }
 
       renderer.render(scene, camera);
 
-      // Project 3D room/pad/edge anchors -> exact integer-pixel 2D HTML positions
-      // (batched read then write, no fractional subpixel transforms or GPU bitmap blur!)
-      const cw = container.clientWidth;
-      const ch = container.clientHeight;
-      const updates: { el: HTMLDivElement; key: string; ix: number; iy: number }[] = [];
-      for (const item of overlayItemsRef.current) {
-        const el = overlayRefs.current.get(item.key);
-        if (!el) continue;
-        tmpVec.copy(item.worldPos).project(camera);
-        const sx = (tmpVec.x * 0.5 + 0.5) * cw;
-        const sy = (-tmpVec.y * 0.5 + 0.5) * ch;
-        const ix = Math.round(sx - el.offsetWidth * 0.5);
-        const iy = Math.round(sy - el.offsetHeight * 0.5);
-        const prev = lastTagPosRef.current.get(item.key);
-        if (!prev || prev.x !== ix || prev.y !== iy) {
-          updates.push({ el, key: item.key, ix, iy });
+      // Project 3D room/pad/edge anchors ONLY when camera moved or overlay list changed!
+      // Uses exact fixed tag dimensions so ZERO DOM reflows happen at 60 FPS!
+      if (cameraMoved || overlayDirtyRef.current) {
+        overlayDirtyRef.current = false;
+        const cw = container.clientWidth;
+        const ch = container.clientHeight;
+        for (const item of overlayItemsRef.current) {
+          const el = overlayRefs.current.get(item.key);
+          if (!el) continue;
+          tmpVec.copy(item.worldPos).project(camera);
+          const sx = (tmpVec.x * 0.5 + 0.5) * cw;
+          const sy = (-tmpVec.y * 0.5 + 0.5) * ch;
+          const halfW =
+            item.kind === 'NODE'
+              ? 89
+              : item.kind === 'EMPTY' || item.kind === 'LOCKED'
+              ? 59
+              : (el.offsetWidth || 80) * 0.5;
+          const halfH = item.kind === 'NODE' ? 19 : 12;
+          const ix = Math.round(sx - halfW);
+          const iy = Math.round(sy - halfH);
+          const prev = lastTagPosRef.current.get(item.key);
+          if (!prev || prev.x !== ix || prev.y !== iy) {
+            el.style.left = `${ix}px`;
+            el.style.top = `${iy}px`;
+            lastTagPosRef.current.set(item.key, { x: ix, y: iy });
+          }
         }
-      }
-      for (const u of updates) {
-        u.el.style.left = `${u.ix}px`;
-        u.el.style.top = `${u.iy}px`;
-        lastTagPosRef.current.set(u.key, { x: u.ix, y: u.iy });
       }
     };
 
@@ -946,6 +1035,8 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       window.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('wheel', onWheel);
       renderer.domElement.removeEventListener('contextmenu', onContext);
+      disposeGroupGeometries(staticGroup);
+      disposeGroupGeometries(dynamicGroup);
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -954,12 +1045,14 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     };
   }, []);
 
-  // 2) Rebuild 3D Building Floors, Rooms, Cats, Furniture, and Route Ribbons when structureKey changes
+  // 2) Rebuild 3D Building Floors, Rooms, Cats, & Furniture ONLY when structureKey changes
+  //    (ALL static architecture, furniture, silos & props are baked into ~5 draw calls!)
   useEffect(() => {
     const ctx = threeRef.current;
     if (!ctx) return;
 
-    // Clear previous dynamic meshes
+    // Properly dispose old non-shared GPU buffers before clearing (ZERO VRAM leaks!)
+    disposeGroupGeometries(ctx.dynamicGroup);
     while (ctx.dynamicGroup.children.length > 0) {
       ctx.dynamicGroup.remove(ctx.dynamicGroup.children[0]);
     }
@@ -970,7 +1063,6 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     ctx.ambientCats = [];
     ctx.spinners = [];
     ctx.elevatorCars = [];
-    ctx.edgeMeshes.clear();
 
     const st = stateRef.current;
     const nodeBySlot = new Map<string, NodeInstance>();
@@ -980,30 +1072,27 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       nodeById.set(n.id, n);
     }
 
-    const movingFromNode = movingFromNodeId ? nodeById.get(movingFromNodeId) : null;
-    const movingFromZone = movingFromNode
-      ? BLUEPRINTS[movingFromNode.blueprintId]?.zone ?? null
-      : null;
+    // Collect EVERY static floor, wall, desk, silo, monitor, rug, crate, and plant here -> bake once!
+    const staticBuild = new THREE.Group();
 
     const visibleFloors =
       viewedFloor === 'ALL'
         ? Array.from({ length: st.floorsUnlocked }, (_, i) => i + 1)
         : [Math.min(viewedFloor, st.floorsUnlocked)];
 
-    // If viewing Floor 2+ in single-floor cutaway, render a cute exterior building facade below it so it looks elevated!
+    // If viewing Floor 2+ in single-floor cutaway, render a cute exterior building facade below it
     if (viewedFloor !== 'ALL' && viewedFloor > 1) {
       const lowerH = (viewedFloor - 1) * FLOOR_HEIGHT;
       const towerBase = inkedBox(22.4, lowerH, 16.2, 0xfff0a3, true, true);
       towerBase.position.set(1.4, lowerH / 2 - 0.1, 0.0);
-      ctx.dynamicGroup.add(towerBase);
+      staticBuild.add(towerBase);
 
-      // Cute blue office windows on the lower stories
       for (let lf = 0; lf < viewedFloor - 1; lf++) {
         const wy = lf * FLOOR_HEIGHT + 2.4;
         for (let wx = -7.0; wx <= 9.8; wx += 4.2) {
           const win = inkedBox(2.5, 1.6, 0.12, 0xbbe1f4, false, true);
           win.position.set(wx, wy, 8.12);
-          ctx.dynamicGroup.add(win);
+          staticBuild.add(win);
         }
       }
     }
@@ -1012,21 +1101,18 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     for (const f of visibleFloors) {
       const fy = (f - 1) * FLOOR_HEIGHT;
       const floorGroup = new THREE.Group();
-      ctx.dynamicGroup.add(floorGroup);
+      staticBuild.add(floorGroup);
 
-      // Floor slab + bright butter-yellow architectural trim
       const slab = inkedBox(22.6, 0.35, 16.4, 0xfff0a3, true, true);
       slab.position.set(1.4, fy - 0.18, 0.0);
       floorGroup.add(slab);
 
-      // Warm sunny peach hardwood hallway strip + Twin Elevator vestibule landing
       const hall = inkedBox(21.8, 0.08, 3.1, 0xffd7ab, false, true);
       hall.position.set(1.3, fy + 0.02, HALLWAY_Z);
       const elevLanding = inkedBox(1.4, 0.08, 4.9, 0xffe0ba, false, true);
       elevLanding.position.set(12.0, fy + 0.025, HALLWAY_Z);
       floorGroup.add(hall, elevLanding);
 
-      // Back cutaway walls (bright pastel mint-aqua with crisp white cap!)
       const backWallN = inkedBox(22.4, 2.6, 0.34, 0xa8e6dc, true, true);
       backWallN.position.set(1.4, fy + 1.3, -8.0);
       const capN = inkedBox(22.5, 0.16, 0.42, 0xffffff, false, true);
@@ -1039,12 +1125,10 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       backWallW2.position.set(-9.75, fy + 1.3, 4.8);
       floorGroup.add(backWallW1, backWallW2);
 
-      // Low front South cutaway lip
       const frontLip = inkedBox(22.4, 0.5, 0.28, 0xfff0a3, true, true);
       frontLip.position.set(1.4, fy + 0.25, 8.0);
       floorGroup.add(frontLip);
 
-      // Cozy West Lobby Rug + Potted Plant
       const rug = inkedBox(2.4, 0.05, 2.2, 0x95d5b2, false, true);
       rug.position.set(-8.1, fy + 0.07, HALLWAY_Z);
       const plantLobby = createPottedPlant();
@@ -1072,71 +1156,60 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
         const node = nodeBySlot.get(slot.slotId);
         const unlocked = st.unlockedSlots.includes(slot.slotId);
         const bp = node ? BLUEPRINTS[node.blueprintId] : null;
-        const isSelected =
-          slot.slotId === selectedSlotId || (node && node.id === selectedNodeId);
 
         const roomGroup = new THREE.Group();
         roomGroup.position.set(pos.x, fy, pos.z);
         floorGroup.add(roomGroup);
 
-        // Room floor color + signature room-type visual accent!
-        let floorColor = 0x8a8182; // Locked construction room
+        let floorColor = 0x8a8182;
         if (unlocked && !node) {
-          floorColor = 0xfffcf2; // Empty sunlit room awaiting cats
+          floorColor = 0xfffcf2;
         } else if (bp) {
           floorColor =
             bp.kind === 'SELLER'
-              ? 0xbcf4e4 // Bright Mint-Emerald Sales Carpet!
+              ? 0xbcf4e4
               : bp.kind === 'AI_HUB'
-              ? 0xd9f0ff // Cool Sky-Blue AI Suite Floor
+              ? 0xd9f0ff
               : bp.kind === 'WAREHOUSE'
-              ? 0xf3eadc // Clean Warm Storage Room Floor
-              : 0xffebd1; // Warm Honey Workshop Floor
+              ? 0xf3eadc
+              : 0xffebd1;
         }
 
         const roomFloor = inkedBox(ROOM_W, 0.1, ROOM_D, floorColor, false, true);
         roomFloor.position.y = 0.05;
         roomGroup.add(roomFloor);
 
-        // Signature floor rug / workshop stripe right from Lv.1 so Sales vs Fab rooms read instantly!
         if (bp?.kind === 'SELLER') {
           const salesRug = inkedBox(ROOM_W - 1.2, 0.03, ROOM_D - 1.4, 0xfef08a, false, false);
           salesRug.position.y = 0.11;
           roomGroup.add(salesRug);
-          // Back-wall Stock Ticker Sign!
           const sign = inkedBox(2.4, 0.9, 0.1, 0x1e293b);
           sign.position.set(0, 1.55, pos.isNorthRow ? -2.8 : 2.8);
           const ticker = new THREE.Mesh(
             new THREE.PlaneGeometry(2.1, 0.6),
-            new THREE.MeshBasicMaterial({ color: 0x4ade80, side: THREE.DoubleSide })
+            basicMat(0x4ade80, THREE.DoubleSide)
           );
           ticker.position.set(0, 1.55, pos.isNorthRow ? -2.74 : 2.74);
           roomGroup.add(sign, ticker);
         } else if (bp?.kind === 'PROCESSOR') {
-          // Workshop hazard border stripe near doorway!
           const stripe = inkedBox(2.4, 0.03, 0.24, 0xf59e0b, false, false);
           stripe.position.set(0, 0.11, pos.isNorthRow ? 2.55 : -2.55);
           roomGroup.add(stripe);
         }
 
-        // Dedicated crisp solid click-hitbox strictly inside this room (excludes walls & wireframes!)
-        const hitBox = new THREE.Mesh(
-          new THREE.BoxGeometry(ROOM_W - 0.18, 1.35, ROOM_D - 0.18),
-          new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
-        );
-        hitBox.position.y = 0.72;
+        // Shared invisible click-hitbox strictly inside this room (added directly to dynamicGroup!)
+        const hitBox = new THREE.Mesh(SHARED_ROOM_HIT_GEO, SHARED_HIT_MAT);
+        hitBox.position.set(pos.x, fy + 0.72, pos.z);
         hitBox.userData = { pickType: 'SLOT', slotId: slot.slotId };
-        roomGroup.add(hitBox);
+        ctx.dynamicGroup.add(hitBox);
         ctx.pickables.push(hitBox);
 
-        // Partition walls dividing adjacent rooms (bright pastel mint + white cap)
         const partWallL = inkedBox(0.22, 1.9, ROOM_D, 0xb5ebe2, true, true);
         partWallL.position.set(-ROOM_W / 2, 0.95, 0);
         const partCapL = inkedBox(0.28, 0.12, ROOM_D + 0.06, 0xffffff, false, true);
         partCapL.position.set(-ROOM_W / 2, 1.94, 0);
         roomGroup.add(partWallL, partCapL);
 
-        // Hallway wall with open doorway gap!
         const hallSideZ = pos.isNorthRow ? ROOM_D / 2 : -ROOM_D / 2;
         const wallH = pos.isNorthRow ? 1.65 : 0.72;
         const doorSegL = inkedBox(2.35, wallH, 0.2, 0xa8e6dc, true, true);
@@ -1145,30 +1218,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
         doorSegR.position.set(2.125, wallH / 2, hallSideZ);
         roomGroup.add(doorSegL, doorSegR);
 
-        const isMoveTarget =
-          Boolean(movingFromNode) &&
-          unlocked &&
-          (movingFromZone === 'INDOOR' || movingFromZone === 'BOTH') &&
-          slot.slotId !== movingFromNode?.slotId &&
-          !node?.moving &&
-          (!node ||
-            BLUEPRINTS[node.blueprintId]?.zone === 'BOTH' ||
-            BLUEPRINTS[node.blueprintId]?.zone ===
-              getSlotMeta(movingFromNode!.slotId)?.zone);
-        if (isSelected || isMoveTarget) {
-          const border = new THREE.Mesh(
-            new THREE.BoxGeometry(ROOM_W + 0.25, 0.14, ROOM_D + 0.25),
-            new THREE.MeshBasicMaterial({
-              color: isMoveTarget ? 0x10b981 : 0x0284c7,
-              transparent: true,
-              opacity: isMoveTarget ? 0.55 : 0.45,
-            })
-          );
-          border.position.y = 0.14;
-          roomGroup.add(border);
-        }
-
-        // Room interior contents!
+        // Room interior contents (static furniture -> roomGroup/staticBuild, animated cats -> dynamicGroup!)
         if (!unlocked) {
           const c1 = inkedBox(1.0, 0.8, 1.0, 0xc99a6b);
           c1.position.set(-1.1, 0.45, -0.5);
@@ -1181,7 +1231,6 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
           p.position.set(-2.5, 0.1, -2.2);
           roomGroup.add(p);
         } else if (node.moving) {
-          // Packed cardboard moving boxes while cats haul desks in/out!
           const m1 = inkedBox(0.95, 0.72, 0.9, 0xdba979);
           m1.position.set(-1.0, 0.46, -0.4);
           const m2 = inkedBox(0.85, 0.62, 0.85, 0xe8bc8c);
@@ -1191,14 +1240,16 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
           m3.position.set(-0.9, 1.08, -0.4);
           roomGroup.add(m1, m2, m3);
         } else if (bp && bp.kind === 'WAREHOUSE') {
-          // COZY INDOOR CATBOX STORAGE ROOM!
           const resAccent = node.storedResource
             ? RESOURCES[node.storedResource].color
             : bp.color;
-          const { unit, cats } = createIndoorStorageRoom(node.level, bp.catBreed, resAccent);
-          unit.position.y = 0.1;
-          roomGroup.add(unit);
+          const { furniture, cats } = createIndoorStorageRoom(node.level, bp.catBreed, resAccent);
+          furniture.position.y = 0.1;
+          roomGroup.add(furniture);
+          const catHolder = new THREE.Group();
+          catHolder.position.set(pos.x, fy + 0.1, pos.z);
           cats.forEach((rig, idx) => {
+            catHolder.add(rig.group);
             ctx.workCats.push({
               rig,
               nodeId: node.id,
@@ -1207,8 +1258,8 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
               isOutdoor: true,
             });
           });
+          ctx.dynamicGroup.add(catHolder);
         } else if (bp) {
-          // OCCUPIED ROOM: Spawn 1..6 animated 3D Cats & Evolving Desks in a roomy 3x2 grid!
           const catCount = getVisibleCatCount(node);
           const deskSlots: [number, number][] = [
             [-2.05, -1.45],
@@ -1221,15 +1272,21 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
           const rotY = pos.isNorthRow ? 0 : Math.PI;
           for (let i = 0; i < catCount; i++) {
             const [dx, dz] = deskSlots[i];
-            const { unit, catRig } = createWorkstationUnit(
+            const { furniture, catRig } = createWorkstationUnit(
               node.level,
               bp.kind,
               bp.color,
               bp.catBreed
             );
-            unit.position.set(dx, 0.1, dz);
-            unit.rotation.y = rotY;
-            roomGroup.add(unit);
+            furniture.position.set(dx, 0.1, dz);
+            furniture.rotation.y = rotY;
+            roomGroup.add(furniture);
+
+            const catPivot = new THREE.Group();
+            catPivot.position.set(pos.x + dx, fy + 0.1, pos.z + dz);
+            catPivot.rotation.y = rotY;
+            catPivot.add(catRig.group);
+            ctx.dynamicGroup.add(catPivot);
             ctx.workCats.push({
               rig: catRig,
               nodeId: node.id,
@@ -1244,13 +1301,12 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
             plant.position.set(2.75, 0.1, -2.4);
             roomGroup.add(plant);
           }
-          // Avoid z-fighting with SELLER's green stock ticker wall sign!
           if (node.level >= 3 && bp.kind !== 'SELLER') {
             const board = inkedBox(2.2, 1.15, 0.1, 0xfffdf8);
             board.position.set(0, 1.4, pos.isNorthRow ? -2.8 : 2.8);
             const chart = new THREE.Mesh(
               new THREE.PlaneGeometry(1.75, 0.8),
-              new THREE.MeshBasicMaterial({ color: bp.color, side: THREE.DoubleSide })
+              basicMat(bp.color, THREE.DoubleSide)
             );
             chart.position.set(0, 1.4, pos.isNorthRow ? -2.74 : 2.74);
             roomGroup.add(board, chart);
@@ -1262,29 +1318,24 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     // --- TWIN GLASS ELEVATOR SHAFTS AT EAST END OF HALLWAY ---
     const totalShaftH = Math.max(1, st.floorsUnlocked) * FLOOR_HEIGHT;
     const elevatorZs = [ELEVATOR_Z_NORTH, ELEVATOR_Z_SOUTH];
-    const carColors = [0xfef08a, 0xa7f3d0]; // Sunny Butter-Yellow & Mint twin elevator cars!
-    const shaftGlassMat = new THREE.MeshToonMaterial({
-      color: 0xbae6fd,
-      transparent: true,
-      opacity: 0.36,
-    });
+    const carColors = [0xfef08a, 0xa7f3d0];
 
-    // Shared sleek metallic bank canopy & center divider pillar
     const bankRoof = inkedBox(2.25, 0.26, 5.05, 0x9ec4be);
     bankRoof.position.set(ELEVATOR_X + 0.5, totalShaftH + 0.12, HALLWAY_Z);
     const dividerPillar = inkedBox(0.32, totalShaftH, 0.32, 0x94a3b8);
     dividerPillar.position.set(ELEVATOR_X + 0.5, totalShaftH / 2, HALLWAY_Z);
-    ctx.dynamicGroup.add(bankRoof, dividerPillar);
+    staticBuild.add(bankRoof, dividerPillar);
 
     elevatorZs.forEach((ez, idx) => {
       const shaftGlass = new THREE.Mesh(
         new THREE.BoxGeometry(2.05, totalShaftH, 2.15),
-        shaftGlassMat
+        SHARED_SHAFT_GLASS_MAT
       );
       shaftGlass.position.set(ELEVATOR_X + 0.5, totalShaftH / 2, ez);
 
       const motorCap = inkedBox(1.5, 0.42, 1.5, 0xcbd5e1);
       motorCap.position.set(ELEVATOR_X + 0.5, totalShaftH + 0.44, ez);
+      staticBuild.add(motorCap);
 
       const elevCar = inkedBox(1.6, 1.9, 1.65, carColors[idx], true, true);
       const initY =
@@ -1293,7 +1344,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
           : 1.05;
       elevCar.position.set(ELEVATOR_X + 0.5, initY, ez);
 
-      ctx.dynamicGroup.add(shaftGlass, motorCap, elevCar);
+      ctx.dynamicGroup.add(shaftGlass, elevCar);
       ctx.elevatorCars.push(elevCar);
     });
 
@@ -1301,14 +1352,13 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     if (viewedFloor === 1 || viewedFloor === 'ALL') {
       const yardExp = st.yardExpansions ?? 1;
       if (yardExp >= 2) {
-        // Second Outdoor Concrete Yard Annex Slab + paved sidewalk extension!
         const annexSidewalk = inkedBox(14.5, 0.13, 20.4, 0xffe8cb, false, true);
         annexSidewalk.position.set(-30.5, -0.065, 0.0);
         const annexSlab = inkedBox(12.8, 0.16, 16.4, 0xebe8e1, false, true);
         annexSlab.position.set(-29.5, -0.02, 0.0);
         const connector = inkedBox(1.8, 0.15, 16.0, 0xe2ddd4, false, false);
         connector.position.set(-23.2, -0.025, 0.0);
-        ctx.dynamicGroup.add(annexSidewalk, annexSlab, connector);
+        staticBuild.add(annexSidewalk, annexSlab, connector);
       }
 
       for (const slot of getYardSlots(yardExp)) {
@@ -1316,12 +1366,10 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
         const node = nodeBySlot.get(slot.slotId);
         const unlocked = st.unlockedSlots.includes(slot.slotId);
         const bp = node ? BLUEPRINTS[node.blueprintId] : null;
-        const isSelected =
-          slot.slotId === selectedSlotId || (node && node.id === selectedNodeId);
 
         const padGroup = new THREE.Group();
         padGroup.position.set(pos.x, 0.06, pos.z);
-        ctx.dynamicGroup.add(padGroup);
+        staticBuild.add(padGroup);
 
         const padColor = !unlocked ? 0x9c9694 : !node ? 0xfaf6ee : 0xf2eee6;
         const pad = inkedBox(YARD_PAD_W, 0.12, YARD_PAD_D, padColor, false, true);
@@ -1329,43 +1377,20 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
         padGroup.add(pad);
 
         const padHit = new THREE.Mesh(
-          new THREE.BoxGeometry(YARD_PAD_W - 0.12, node ? 2.4 : 0.9, YARD_PAD_D - 0.12),
-          new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+          node ? SHARED_PAD_HIT_TALL_GEO : SHARED_PAD_HIT_SHORT_GEO,
+          SHARED_HIT_MAT
         );
-        padHit.position.y = node ? 1.25 : 0.5;
+        padHit.position.set(pos.x, node ? 1.31 : 0.56, pos.z);
         padHit.userData = { pickType: 'SLOT', slotId: slot.slotId };
-        padGroup.add(padHit);
+        ctx.dynamicGroup.add(padHit);
         ctx.pickables.push(padHit);
 
         const stripe = inkedBox(0.22, 0.03, YARD_PAD_D - 0.4, 0xfacc15, false, false);
         stripe.position.set(YARD_PAD_W / 2 - 0.2, 0.13, 0);
         padGroup.add(stripe);
 
-        const isYardMoveTarget =
-          Boolean(movingFromNode) &&
-          unlocked &&
-          (movingFromZone === 'OUTDOOR' || movingFromZone === 'BOTH') &&
-          slot.slotId !== movingFromNode?.slotId &&
-          !node?.moving &&
-          (!node ||
-            BLUEPRINTS[node.blueprintId]?.zone === 'BOTH' ||
-            BLUEPRINTS[node.blueprintId]?.zone ===
-              getSlotMeta(movingFromNode!.slotId)?.zone);
-        if (isSelected || isYardMoveTarget) {
-          const border = new THREE.Mesh(
-            new THREE.BoxGeometry(YARD_PAD_W + 0.3, 0.15, YARD_PAD_D + 0.3),
-            new THREE.MeshBasicMaterial({
-              color: isYardMoveTarget ? 0x10b981 : 0x0284c7,
-              transparent: true,
-              opacity: isYardMoveTarget ? 0.55 : 0.45,
-            })
-          );
-          border.position.y = 0.14;
-          padGroup.add(border);
-        }
-
         if (!unlocked) {
-          const cone = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.62, 32), toonMat(0xf97316));
+          const cone = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.62, 12), toonMat(0xf97316));
           cone.position.set(-0.7, 0.42, 0.3);
           const cone2 = cone.clone();
           cone2.position.set(0.7, 0.42, -0.4);
@@ -1375,16 +1400,23 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
           crate.position.set(0, 0.54, 0);
           padGroup.add(crate);
         } else if (node && bp) {
-          const { unit, cats, spinner } = createOutdoorFacility(
+          const { structure, cats, spinner } = createOutdoorFacility(
             bp.kind,
             node.level,
             bp.color,
             bp.catBreed
           );
-          unit.position.y = 0.12;
-          padGroup.add(unit);
-          if (spinner) ctx.spinners.push(spinner);
+          structure.position.y = 0.12;
+          padGroup.add(structure);
+          if (spinner) {
+            spinner.position.set(pos.x, 1.03, pos.z - 0.25);
+            ctx.dynamicGroup.add(spinner);
+            ctx.spinners.push(spinner);
+          }
+          const yardCatHolder = new THREE.Group();
+          yardCatHolder.position.set(pos.x, 0.18, pos.z);
           cats.forEach((rig, idx) => {
+            yardCatHolder.add(rig.group);
             ctx.workCats.push({
               rig,
               nodeId: node.id,
@@ -1393,9 +1425,13 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
               isOutdoor: true,
             });
           });
+          ctx.dynamicGroup.add(yardCatHolder);
         }
       }
     }
+
+    // Bake ALL static building floors, walls, furniture, desks, silos & props into ~5 draw calls!
+    ctx.dynamicGroup.add(bakeStaticGroup(staticBuild, { disposeSource: true }));
 
     // --- ANIMATED 3D MOVING CATS CARRYING CARDBOARD BOXES BETWEEN ROOMS! ---
     for (const node of st.nodes) {
@@ -1416,7 +1452,6 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
 
       const moverCount = Math.min(3, getVisibleCatCount(node));
       for (let mi = 0; mi < moverCount; mi++) {
-        // Cardboard brown moving box held overhead!
         const rig = createChubbyCat(bp.catBreed, 'COURIER', '#d4a373');
         rig.group.scale.setScalar(0.95);
         ctx.dynamicGroup.add(rig.group);
@@ -1430,7 +1465,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       }
     }
 
-    // --- ANIMATED 3D COURIER CATS (NO CLUTTERED GROUND ROUTES!) ---
+    // --- ANIMATED 3D COURIER CATS (SHARED CACHED CAT RIGS & HITBOXES!) ---
     for (const edge of st.edges) {
       const from = nodeById.get(edge.fromId);
       const to = nodeById.get(edge.toId);
@@ -1449,8 +1484,6 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
 
       const resColor = RESOURCES[edge.resource]?.color ?? '#38bdf8';
 
-      // Spawn pairs of clickable 3D Courier Cats on opposite round-trip schedules!
-      // Lv.1 = 2 cats (Cat 0 delivers out while Cat 1 runs back), Lv.2+ = 4 cats!
       const pairCount = edge.level >= 2 ? 2 : 1;
       const courierCount = pairCount * 2;
       const breeds = ['TABBY', 'GINGER', 'CALICO', 'SIAMESE'] as const;
@@ -1458,7 +1491,6 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       for (let ci = 0; ci < courierCount; ci++) {
         const key = `${edge.id}:${ci}`;
         const saved = courierMemRef.current.get(key);
-        // Pair opposite schedules: even indices head outbound carrying box, odd indices run back empty
         const isOutbound = ci % 2 === 0;
         const pairIdx = Math.floor(ci / 2);
         const phaseOffset = pairCount > 1 ? pairIdx * 0.5 : 0;
@@ -1474,10 +1506,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
         rig.group.scale.setScalar(0.88);
         if (rig.crate) rig.crate.visible = initCarrying;
 
-        const catPick = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.52, 0.52, 1.35, 12),
-          new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
-        );
+        const catPick = new THREE.Mesh(SHARED_COURIER_PICK_GEO, SHARED_HIT_MAT);
         catPick.name = 'courier-pick';
         catPick.position.y = 0.68;
         catPick.userData = { pickType: 'COURIER', edgeId: edge.id };
@@ -1498,7 +1527,101 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
         });
       }
     }
+
+    ctx.renderer.shadowMap.needsUpdate = true;
+    overlayDirtyRef.current = true;
   }, [structureKey]);
+
+  // 3) Ultra-fast Selection & Move-Target Highlight Overlay (~0.05ms per click, ZERO tower rebuilds!)
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+
+    while (ctx.highlightGroup.children.length > 0) {
+      ctx.highlightGroup.remove(ctx.highlightGroup.children[0]);
+    }
+
+    const st = stateRef.current;
+    const nodeBySlot = new Map<string, NodeInstance>();
+    const nodeById = new Map<string, NodeInstance>();
+    for (const n of st.nodes) {
+      nodeBySlot.set(n.slotId, n);
+      nodeById.set(n.id, n);
+    }
+
+    const movingFromNode = movingFromNodeId ? nodeById.get(movingFromNodeId) : null;
+    const movingFromZone = movingFromNode
+      ? BLUEPRINTS[movingFromNode.blueprintId]?.zone ?? null
+      : null;
+
+    const visibleFloors =
+      viewedFloor === 'ALL'
+        ? Array.from({ length: st.floorsUnlocked }, (_, i) => i + 1)
+        : [Math.min(viewedFloor, st.floorsUnlocked)];
+
+    for (const f of visibleFloors) {
+      const fy = (f - 1) * FLOOR_HEIGHT;
+      for (const slot of getFloorSlots(f)) {
+        const node = nodeBySlot.get(slot.slotId);
+        const unlocked = st.unlockedSlots.includes(slot.slotId);
+        const isSelected =
+          slot.slotId === selectedSlotId || (node && node.id === selectedNodeId);
+        const isMoveTarget =
+          Boolean(movingFromNode) &&
+          unlocked &&
+          (movingFromZone === 'INDOOR' || movingFromZone === 'BOTH') &&
+          slot.slotId !== movingFromNode?.slotId &&
+          !node?.moving &&
+          (!node ||
+            BLUEPRINTS[node.blueprintId]?.zone === 'BOTH' ||
+            BLUEPRINTS[node.blueprintId]?.zone ===
+              getSlotMeta(movingFromNode!.slotId)?.zone);
+        if (isSelected || isMoveTarget) {
+          const pos = getSlotWorldPos(slot.slotId);
+          const border = new THREE.Mesh(
+            SHARED_ROOM_SEL_GEO,
+            isMoveTarget ? SHARED_MOVE_MAT : SHARED_SEL_MAT
+          );
+          border.position.set(pos.x, fy + 0.14, pos.z);
+          ctx.highlightGroup.add(border);
+        }
+      }
+    }
+
+    if (viewedFloor === 1 || viewedFloor === 'ALL') {
+      for (const slot of getYardSlots(st.yardExpansions ?? 1)) {
+        const node = nodeBySlot.get(slot.slotId);
+        const unlocked = st.unlockedSlots.includes(slot.slotId);
+        const isSelected =
+          slot.slotId === selectedSlotId || (node && node.id === selectedNodeId);
+        const isYardMoveTarget =
+          Boolean(movingFromNode) &&
+          unlocked &&
+          (movingFromZone === 'OUTDOOR' || movingFromZone === 'BOTH') &&
+          slot.slotId !== movingFromNode?.slotId &&
+          !node?.moving &&
+          (!node ||
+            BLUEPRINTS[node.blueprintId]?.zone === 'BOTH' ||
+            BLUEPRINTS[node.blueprintId]?.zone ===
+              getSlotMeta(movingFromNode!.slotId)?.zone);
+        if (isSelected || isYardMoveTarget) {
+          const pos = getSlotWorldPos(slot.slotId);
+          const border = new THREE.Mesh(
+            SHARED_PAD_SEL_GEO,
+            isYardMoveTarget ? SHARED_MOVE_MAT : SHARED_SEL_MAT
+          );
+          border.position.set(pos.x, 0.2, pos.z);
+          ctx.highlightGroup.add(border);
+        }
+      }
+    }
+  }, [
+    selectedSlotId,
+    selectedNodeId,
+    movingFromNodeId,
+    viewedFloor,
+    structureKey,
+  ]);
 
   const zoomBy = (mult: number) => {
     camCtrlRef.current.zoom = camCtrlRef.current.zoom * mult;
@@ -1526,18 +1649,6 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     clampCamera();
     setZoomPct(Math.round(camCtrlRef.current.zoom * 100));
   };
-
-  const nodeMap = useMemo(() => {
-    const m = new Map<string, NodeInstance>();
-    for (const n of state.nodes) m.set(n.id, n);
-    return m;
-  }, [state.nodes]);
-
-  const edgeMap = useMemo(() => {
-    const m = new Map<string, Edge>();
-    for (const e of state.edges) m.set(e.id, e);
-    return m;
-  }, [state.edges]);
 
   const movingNode = movingFromNodeId ? nodeMap.get(movingFromNodeId) : null;
   const movingZone = movingNode ? BLUEPRINTS[movingNode.blueprintId]?.zone ?? null : null;
