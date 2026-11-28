@@ -66,7 +66,7 @@ export function getNextAvailableTech(state: SimState): TechStageDef | null {
   return null;
 }
 
-export const MAX_FLOORS = 15;
+export const MAX_FLOORS = 20;
 export const ROOMS_PER_FLOOR = 6;
 export const YARD_LOTS_PER_WING = 6;
 export const MAX_YARD_EXPANSIONS = 2; // Up to 12 outdoor lots!
@@ -137,7 +137,7 @@ export function getSlotUnlockCost(slotId: string, state: SimState): number {
     s.startsWith(`F${meta.floor}_R`)
   ).length;
   const floorBase =
-    meta.floor === 1 ? 180 : Math.round(300 * Math.pow(1.24, Math.min(meta.floor - 1, 14)));
+    meta.floor === 1 ? 180 : Math.round(300 * Math.pow(1.22, Math.min(meta.floor - 1, 19)));
   return Math.round(floorBase * Math.pow(1.38, Math.max(0, floorRoomsUnlocked - 1)));
 }
 
@@ -156,12 +156,17 @@ const FLOOR_COSTS = [
   100000, // Floor 13
   128000, // Floor 14
   160000, // Floor 15
+  200000, // Floor 16
+  250000, // Floor 17
+  310000, // Floor 18
+  385000, // Floor 19
+  475000, // Floor 20
 ];
 
 export function getNextFloorCost(floorsUnlocked: number): number {
   const idx = Math.max(0, floorsUnlocked - 1);
   if (idx < FLOOR_COSTS.length) return FLOOR_COSTS[idx];
-  return Math.round(160000 * Math.pow(1.25, idx - FLOOR_COSTS.length + 1));
+  return Math.round(475000 * Math.pow(1.24, idx - FLOOR_COSTS.length + 1));
 }
 
 export function getVisibleCatCount(node: NodeInstance): number {

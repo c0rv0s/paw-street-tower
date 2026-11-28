@@ -183,7 +183,7 @@ export const UNLOCK_GUIDES: Record<UnlockGuideId, UnlockGuideDef> = {
     badge: 'TOWER EXPANSION',
     title: 'Multi-Floor Tower Unlocked!',
     summary:
-      'You can now construct additional floors (up to 15 floors!) using + BUILD FLOOR in the left Tower panel.',
+      'You can now construct additional floors (up to 20 floors!) using + BUILD FLOOR in the left Tower panel.',
     bullets: [
       'Each new floor adds 6 more office rooms and extends the Glass Elevator automatically.',
       'Courier cats ride the elevator seamlessly between floors, and you can Move/Swap rooms across floors for free!',

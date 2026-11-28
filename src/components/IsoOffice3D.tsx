@@ -245,12 +245,12 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     const sinY = Math.abs(Math.sin(c.yaw));
 
     // Compute dynamic minimum zoom so even wide viewports can never zoom out past the town edges
-    // (Allow slightly wider zoom-out in ALL FLOORS view for tall 7..15-floor skyscrapers!)
+    // (Allow wider zoom-out in ALL FLOORS view for tall 7..20-floor skyscrapers!)
     const unitReachX = cosY * (frustum * aspect) * 0.5 + sinY * (frustum * 0.5 * 1.58);
     const unitReachZ = sinY * (frustum * aspect) * 0.5 + cosY * (frustum * 0.5 * 1.58);
     const isTallAllView =
       propsRef.current.viewedFloor === 'ALL' && stateRef.current.floorsUnlocked > 6;
-    const minZoomFloor = isTallAllView ? 0.34 : 0.56;
+    const minZoomFloor = isTallAllView ? 0.22 : 0.56;
     const minZoomForMap = isTallAllView
       ? minZoomFloor
       : Math.max(minZoomFloor, (unitReachX * 2) / mapW, (unitReachZ * 2) / mapD);
@@ -413,7 +413,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       c.targetX = -1.5;
       c.targetY = midY;
       c.targetZ = 0.2;
-      c.zoom = Math.max(0.35, Math.min(0.95, 4.4 / Math.max(4.5, fCount + 2.2)));
+      c.zoom = Math.max(0.24, Math.min(0.95, 5.2 / Math.max(5.5, fCount + 1.8)));
     } else {
       c.targetY = (viewedFloor - 1) * FLOOR_HEIGHT + 1.2;
       c.targetX = viewedFloor === 1 ? -3.0 : 1.2;
@@ -441,8 +441,8 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       (frustum * aspect) / 2,
       frustum / 2,
       -frustum / 2,
-      -180,
-      300
+      -240,
+      380
     );
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -463,15 +463,15 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     scene.add(hemi);
 
     const sun = new THREE.DirectionalLight(0xfffaf0, 1.25);
-    sun.position.set(44, 115, 40);
+    sun.position.set(56, 155, 50);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -46;
-    sun.shadow.camera.right = 46;
-    sun.shadow.camera.top = 70;
-    sun.shadow.camera.bottom = -46;
+    sun.shadow.camera.left = -52;
+    sun.shadow.camera.right = 52;
+    sun.shadow.camera.top = 84;
+    sun.shadow.camera.bottom = -52;
     sun.shadow.camera.near = 10;
-    sun.shadow.camera.far = 240;
+    sun.shadow.camera.far = 280;
     sun.shadow.bias = -0.0005;
     scene.add(sun);
 
@@ -1648,7 +1648,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       targetZ: 0.2,
       zoom:
         viewedFloor === 'ALL'
-          ? Math.max(0.35, Math.min(0.95, 4.4 / Math.max(4.5, state.floorsUnlocked + 2.2)))
+          ? Math.max(0.24, Math.min(0.95, 5.2 / Math.max(5.5, state.floorsUnlocked + 1.8)))
           : 0.95,
       yaw: Math.PI / 4,
     };
