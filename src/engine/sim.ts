@@ -450,10 +450,114 @@ function spawnContract(state: SimState): Contract {
   };
 }
 
+// Precomputed reverse recipe graph: outputResource -> inputResources[]
+const RECIPE_INPUTS_BY_OUTPUT: Partial<Record<ResourceId, ResourceId[]>> = (() => {
+  const map: Partial<Record<ResourceId, ResourceId[]>> = {};
+  for (const bp of Object.values(BLUEPRINTS)) {
+    if (bp.kind === 'PROCESSOR' && bp.recipe) {
+      map[bp.recipe.output] = Object.keys(bp.recipe.inputs) as ResourceId[];
+    }
+  }
+  return map;
+})();
+
+function collectTransitiveInputs(res: ResourceId, out: Set<ResourceId>) {
+  if (out.has(res)) return;
+  out.add(res);
+  const inputs = RECIPE_INPUTS_BY_OUTPUT[res];
+  if (!inputs) return;
+  for (const inp of inputs) {
+    collectTransitiveInputs(inp, out);
+  }
+}
+
 function runPredictiveAiAutopilot(state: SimState) {
   const aiTier = state.activeAiTier;
   if (aiTier === 0) return;
 
+  const wingSpeed = hasUpgrade(state, 'OFFICE_WING_2') ? 1.15 : 1;
+
+  // 1) Map accepted active contracts -> every resource directly OR upstream required to fulfill them!
+  interface ContractDemandInfo {
+    minTimeSec: number;
+    targetRes: ResourceId;
+    urgent: boolean;
+    isDirect: boolean;
+  }
+  const contractDemand = new Map<ResourceId, ContractDemandInfo>();
+  for (const c of state.contracts) {
+    if (!c.accepted || c.deliveredQty >= c.requiredQty) continue;
+    const remQty = c.requiredQty - c.deliveredQty;
+    const urgent = c.remainingSec <= 50 || remQty / Math.max(1, c.remainingSec) > 0.35;
+    const needed = new Set<ResourceId>();
+    collectTransitiveInputs(c.resource, needed);
+    for (const r of needed) {
+      const isDirect = r === c.resource;
+      const prev = contractDemand.get(r);
+      if (
+        !prev ||
+        (urgent && !prev.urgent) ||
+        c.remainingSec < prev.minTimeSec
+      ) {
+        contractDemand.set(r, {
+          minTimeSec: c.remainingSec,
+          targetRes: c.resource,
+          urgent: urgent || Boolean(prev?.urgent),
+          isDirect: isDirect || Boolean(prev?.isDirect),
+        });
+      }
+    }
+  }
+
+  // 2) Aggregate connected Catbox Storage fill, supply/demand rates, and downstream starvation per resource
+  const whStock = new Map<ResourceId, number>();
+  const whCap = new Map<ResourceId, number>();
+  const demandRate = new Map<ResourceId, number>();
+  const supplyRate = new Map<ResourceId, number>();
+  const starvedCraftOrAi = new Set<ResourceId>();
+  const activeCraftOrAiNeeds = new Set<ResourceId>();
+
+  for (const n of state.nodes) {
+    if (!n.rules.enabled || n.moving) continue;
+    const bp = BLUEPRINTS[n.blueprintId];
+    if (!bp) continue;
+
+    if (bp.kind === 'WAREHOUSE' && n.storedResource) {
+      const r = n.storedResource;
+      whStock.set(r, (whStock.get(r) ?? 0) + (n.inventory[r] ?? 0));
+      whCap.set(r, (whCap.get(r) ?? 0) + getNodeStorageCap(n));
+    } else if ((bp.kind === 'IMPORTER' || bp.kind === 'GENERATOR') && bp.resource && bp.baseRate) {
+      const r = bp.resource;
+      const mult = bp.kind === 'GENERATOR' ? 0.5 : 0.45;
+      supplyRate.set(r, (supplyRate.get(r) ?? 0) + bp.baseRate * (1 + (n.level - 1) * mult));
+    } else if (bp.kind === 'PROCESSOR' && bp.recipe) {
+      const oc = Math.max(1, Math.min(2, n.rules.overclock ?? 1));
+      const speedMult = (1 + (n.level - 1) * 0.45) * oc * wingSpeed;
+      const effCycle = bp.recipe.cycleSeconds / speedMult;
+      const outR = bp.recipe.output;
+      supplyRate.set(outR, (supplyRate.get(outR) ?? 0) + bp.recipe.outputQty / effCycle);
+
+      for (const [inKey, qty] of Object.entries(bp.recipe.inputs)) {
+        const inR = inKey as ResourceId;
+        const req = qty ?? 1;
+        demandRate.set(inR, (demandRate.get(inR) ?? 0) + req / effCycle);
+        activeCraftOrAiNeeds.add(inR);
+        if ((n.inventory[inR] ?? 0) < req) {
+          starvedCraftOrAi.add(inR);
+        }
+      }
+    } else if (bp.kind === 'AI_HUB' && bp.resource) {
+      const r = bp.resource;
+      const fuelDur = (bp.aiFuelDurationSec ?? 22) * (1 + (n.level - 1) * 0.35);
+      demandRate.set(r, (demandRate.get(r) ?? 0) + 1 / fuelDur);
+      activeCraftOrAiNeeds.add(r);
+      if ((n.inventory[r] ?? 0) < 1 && n.progress < 0.4) {
+        starvedCraftOrAi.add(r);
+      }
+    }
+  }
+
+  // 3) Compute smart demand-, storage-, contract-, and shock-aware limits for each AI-managed desk!
   for (const node of state.nodes) {
     if (!node.rules.aiManaged) {
       node.aiNote = undefined;
@@ -477,8 +581,19 @@ function runPredictiveAiAutopilot(state: SimState) {
         : def.volatility * def.volatility;
     const std = Math.sqrt(Math.max(0.01, variance));
 
-    const cap = getNodeStorageCap(node);
-    const fillRatio = Math.min(1, (node.inventory[res] ?? 0) / Math.max(1, cap));
+    const ownCap = getNodeStorageCap(node);
+    const ownStock = node.inventory[res] ?? 0;
+    const extCap = whCap.get(res) ?? 0;
+    const extStock = whStock.get(res) ?? 0;
+    const hasStorageHub = extCap > 0;
+    const fillRatio = Math.min(1, (ownStock + extStock) / Math.max(1, ownCap + extCap));
+
+    const cInfo = contractDemand.get(res);
+    const isStarved = starvedCraftOrAi.has(res);
+    const hasCraftDemand = activeCraftOrAiNeeds.has(res);
+    const dem = demandRate.get(res) ?? 0;
+    const sup = Math.max(0.1, supplyRate.get(res) ?? 0.1);
+    const demandPressure = dem / sup; // > 1.0 means downstream wants more than current supply
 
     const activeShockForRes =
       state.activeShock && state.activeShock.resource === res ? state.activeShock : null;
@@ -491,27 +606,60 @@ function runPredictiveAiAutopilot(state: SimState) {
         : null;
 
     if (bp.kind === 'IMPORTER') {
-      let targetBuy = mean - 0.15 * std + (0.35 - fillRatio) * 1.1 * std;
-      let note = `Quant: Dip buy <= $${targetBuy.toFixed(2)}`;
+      // Factor in rolling average, combined silo+storage fill, and downstream demand pressure
+      const demandBoost = Math.max(0, Math.min(0.85, (demandPressure - 0.65) * 0.9)) * std;
+      let targetBuy = mean - 0.15 * std + (0.38 - fillRatio) * 1.1 * std + demandBoost;
+      let note =
+        hasStorageHub && fillRatio > 0.72
+          ? `Quant: Storage ${Math.round(fillRatio * 100)}% — waiting for dip <= $${targetBuy.toFixed(2)}`
+          : `Quant: Dip buy <= $${targetBuy.toFixed(2)}`;
 
-      if (fillRatio < 0.18) {
+      if (isStarved && fillRatio < 0.28) {
+        targetBuy = Math.max(targetBuy, m.price * 1.08);
+        note = `Quant: Feeding starved desks (<= $${targetBuy.toFixed(2)})`;
+      } else if (fillRatio < 0.18) {
         targetBuy = Math.max(targetBuy, m.price * 1.05);
-        note = `Quant: Restocking buffer`;
+        note = `Quant: Restocking low buffer`;
+      }
+
+      // Contract demand override: pay more when an accepted contract depends on this raw input!
+      if (cInfo && fillRatio < 0.58) {
+        const cShort = RESOURCES[cInfo.targetRes].short;
+        if (cInfo.urgent || isStarved) {
+          targetBuy = Math.max(targetBuy, m.price * 1.18, def.basePrice * 1.45);
+          note = `AI: Urgent ${cShort} contract — paying up!`;
+        } else {
+          targetBuy = Math.max(targetBuy, m.price * 1.06, def.basePrice * 1.18);
+          note = `AI: Supplying ${cShort} contract (<= $${targetBuy.toFixed(2)})`;
+        }
       }
 
       if (aiTier >= 2) {
         if (upcomingShockForRes && upcomingShockForRes.priceMultiplier > 1.1) {
-          targetBuy = Math.max(def.basePrice * 1.18, m.price * 1.15);
+          targetBuy = Math.max(targetBuy, def.basePrice * 1.2, m.price * 1.15);
           note = `Oracle: Pre-buying before ${upcomingShockForRes.title}!`;
         } else if (upcomingShockForRes && upcomingShockForRes.priceMultiplier < 0.85) {
-          targetBuy = fillRatio < 0.15 ? m.price : def.basePrice * 0.78;
-          note = `Oracle: Waiting for ${upcomingShockForRes.title} dip`;
+          if (cInfo?.urgent || (isStarved && fillRatio < 0.15)) {
+            targetBuy = Math.max(targetBuy, m.price * 1.05);
+            note = `Oracle: Buying for urgent demand before dip`;
+          } else {
+            targetBuy = fillRatio < 0.15 ? m.price : def.basePrice * 0.78;
+            note = `Oracle: Waiting for ${upcomingShockForRes.title} dip`;
+          }
         } else if (activeShockForRes && activeShockForRes.priceMultiplier < 0.85) {
-          targetBuy = def.basePrice * 0.92;
+          targetBuy = Math.max(def.basePrice * 0.94, m.price * 1.08);
           note = `Oracle: Scooping crash bargain!`;
         } else if (activeShockForRes && activeShockForRes.priceMultiplier > 1.1) {
-          targetBuy = fillRatio < 0.12 ? def.basePrice * 1.2 : def.basePrice * 1.05;
-          note = `Oracle: Throttling buy during spike`;
+          if (cInfo?.urgent && fillRatio < 0.35) {
+            targetBuy = Math.max(targetBuy, m.price * 1.08);
+            note = `Oracle: Buying through spike for ${RESOURCES[cInfo.targetRes].short} order!`;
+          } else if (isStarved && fillRatio < 0.12) {
+            targetBuy = Math.max(def.basePrice * 1.25, m.price * 1.04);
+            note = `Oracle: Minimum restock during spike`;
+          } else {
+            targetBuy = fillRatio < 0.12 ? def.basePrice * 1.2 : def.basePrice * 1.05;
+            note = `Oracle: Throttling buy during spike`;
+          }
         }
       }
 
@@ -524,7 +672,25 @@ function runPredictiveAiAutopilot(state: SimState) {
 
       if (fillRatio > 0.85) {
         targetSell = Math.min(targetSell, m.price * 0.98);
-        note = `Quant: Clearing full room`;
+        note = hasStorageHub ? `Quant: Clearing full storage` : `Quant: Clearing full room`;
+      }
+
+      // If an accepted contract needs this item (directly or as an upstream ingredient!),
+      // hold cheap spot sales so 100% of supply goes to contracts & upstream crafting!
+      // (Direct contracts bypass Min Sell automatically via contractPriority.)
+      if (cInfo && fillRatio < 0.88) {
+        const cShort = RESOURCES[cInfo.targetRes].short;
+        if (cInfo.urgent || !cInfo.isDirect) {
+          targetSell = def.maxPrice;
+          note = `AI: Holding spot sales for ${cShort} contract!`;
+        } else {
+          targetSell = Math.max(targetSell, mean + 1.1 * std);
+          note = `AI: Prioritizing ${cShort} contract`;
+        }
+      } else if (isStarved && hasCraftDemand && fillRatio < 0.65) {
+        // Don't dump intermediate parts cheap while downstream Craft/AI desks are starved!
+        targetSell = Math.max(targetSell, mean + 1.15 * std, m.price * 1.12);
+        note = `AI: Saving ${def.short} for starved Craft/AI`;
       }
 
       if (aiTier >= 2) {
@@ -532,16 +698,21 @@ function runPredictiveAiAutopilot(state: SimState) {
           targetSell =
             fillRatio > 0.92
               ? m.price
-              : def.basePrice * (upcomingShockForRes.priceMultiplier * 0.82);
+              : Math.max(targetSell, def.basePrice * (upcomingShockForRes.priceMultiplier * 0.82));
           note = `Oracle: Holding stock for ${upcomingShockForRes.title}!`;
         } else if (activeShockForRes && activeShockForRes.priceMultiplier > 1.1) {
-          targetSell = def.basePrice * (1 + (activeShockForRes.priceMultiplier - 1) * 0.55);
-          note = `Oracle: Dumping into spike peak!`;
+          if (!cInfo?.urgent || fillRatio > 0.85) {
+            targetSell = def.basePrice * (1 + (activeShockForRes.priceMultiplier - 1) * 0.55);
+            note = `Oracle: Dumping into spike peak!`;
+          }
         } else if (upcomingShockForRes && upcomingShockForRes.priceMultiplier < 0.85) {
-          targetSell = def.minPrice;
-          note = `Oracle: Liquidating before crash!`;
+          if (!cInfo && !isStarved) {
+            targetSell = def.minPrice;
+            note = `Oracle: Liquidating before crash!`;
+          }
         } else if (activeShockForRes && activeShockForRes.priceMultiplier < 0.85) {
-          targetSell = fillRatio > 0.9 ? m.price : def.basePrice * 0.96;
+          targetSell =
+            fillRatio > 0.9 ? m.price : Math.max(targetSell, def.basePrice * 0.96);
           note = `Oracle: Holding through crash`;
         }
       }

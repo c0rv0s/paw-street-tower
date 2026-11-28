@@ -253,7 +253,7 @@ export const UNLOCK_GUIDES: Record<UnlockGuideId, UnlockGuideDef> = {
     bullets: [
       'Click any empty indoor room → open the new ⚡AI tab → build a Quant AI Desk (T1).',
       'Keep it fueled with CatBook PCs (courier cats auto-prioritize AI Hubs first!).',
-      'Click AUTO-AI ALL DESKS inside the Quant AI inspector (or toggle AI Auto-Price per desk) to automate dip-buying and peak-selling!',
+      'Click AUTO-AI ALL DESKS inside the Quant AI inspector (or toggle AI Auto-Price per desk) to auto-tune Buy/Sell limits using prices, Storage fullness, factory demand, and active Contracts!',
     ],
     playbookOrder: 9,
   },

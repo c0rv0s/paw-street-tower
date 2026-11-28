@@ -866,8 +866,8 @@ export const Inspector: React.FC<InspectorProps> = ({
           <div className="rule-control">
             <div className="ai-callout">
               {bp.aiTier === 2
-                ? 'ORACLE T2: Predicts incoming Market Shocks, pre-stocks cheap inputs, hoards outputs for spikes, and dumps before crashes!'
-                : 'QUANT T1: Auto-tunes Buy/Sell limits using rolling averages, volatility, and buffer levels.'}
+                ? 'ORACLE T2: Predicts Market Shocks, reads Storage & downstream demand, and bids up / holds stock automatically to finish active Contracts!'
+                : 'QUANT T1: Auto-tunes Buy/Sell limits using live prices, Storage fullness, downstream factory demand, and active Client Contracts.'}
             </div>
             <div className="rule-hint">
               Consumes <b>1 {resDef.name}</b> every{' '}
