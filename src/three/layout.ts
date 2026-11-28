@@ -19,6 +19,8 @@ export interface SlotWorldPos {
 export const HALLWAY_Z = 0.0;
 export const ELEVATOR_X = 12.5;
 export const ELEVATOR_Z = HALLWAY_Z;
+export const ELEVATOR_Z_NORTH = -1.25;
+export const ELEVATOR_Z_SOUTH = 1.25;
 export const LOBBY_DOOR_X = -9.6;
 export const LOBBY_DOOR_Z = HALLWAY_Z;
 
@@ -112,6 +114,11 @@ export function buildCourierWaypoints(
 
   const yA = (aFloor - 1) * FLOOR_HEIGHT;
   const yB = (bFloor - 1) * FLOOR_HEIGHT;
+  // Split cross-floor traffic cleanly across our Twin Glass Elevators!
+  const elevZ =
+    a.isNorthRow || (!a.isOutdoor && b.isNorthRow)
+      ? ELEVATOR_Z_NORTH
+      : ELEVATOR_Z_SOUTH;
 
   if (visibleFloor === 'ALL') {
     const pts: { x: number; y: number; z: number }[] = [
@@ -123,8 +130,10 @@ export function buildCourierWaypoints(
       pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
     }
     pts.push({ x: a.doorX, y: yA, z: HALLWAY_Z });
-    pts.push({ x: ELEVATOR_X, y: yA, z: ELEVATOR_Z });
-    pts.push({ x: ELEVATOR_X, y: yB, z: ELEVATOR_Z });
+    pts.push({ x: ELEVATOR_X - 0.6, y: yA, z: HALLWAY_Z });
+    pts.push({ x: ELEVATOR_X, y: yA, z: elevZ });
+    pts.push({ x: ELEVATOR_X, y: yB, z: elevZ });
+    pts.push({ x: ELEVATOR_X - 0.6, y: yB, z: HALLWAY_Z });
     if (b.isOutdoor) {
       pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
       pts.push({ x: yardLaneX, y: 0, z: b.doorZ });
@@ -147,12 +156,16 @@ export function buildCourierWaypoints(
     } else {
       pts.push({ x: a.doorX, y: yA, z: HALLWAY_Z });
     }
-    pts.push({ x: ELEVATOR_X, y: yA, z: ELEVATOR_Z });
+    pts.push({ x: ELEVATOR_X - 0.6, y: yA, z: HALLWAY_Z });
+    pts.push({ x: ELEVATOR_X, y: yA, z: elevZ });
     return pts;
   }
 
   if (visibleFloor === bFloor) {
-    const pts = [{ x: ELEVATOR_X, y: yB, z: ELEVATOR_Z }];
+    const pts = [
+      { x: ELEVATOR_X, y: yB, z: elevZ },
+      { x: ELEVATOR_X - 0.6, y: yB, z: HALLWAY_Z },
+    ];
     if (b.isOutdoor) {
       pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
       pts.push({ x: yardLaneX, y: 0, z: b.doorZ });

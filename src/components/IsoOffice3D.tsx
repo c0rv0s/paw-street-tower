@@ -12,7 +12,8 @@ import {
 import {
   buildCourierWaypoints,
   ELEVATOR_X,
-  ELEVATOR_Z,
+  ELEVATOR_Z_NORTH,
+  ELEVATOR_Z_SOUTH,
   FLOOR_HEIGHT,
   getSlotWorldPos,
   HALLWAY_Z,
@@ -33,7 +34,7 @@ import {
   inkedBox,
   toonMat,
 } from '../three/catModels';
-import { createCityEnvironment } from '../three/cityEnvironment';
+import { createCityEnvironment, TOWN_BOUNDS } from '../three/cityEnvironment';
 
 export interface IsoOffice3DProps {
   state: SimState;
@@ -161,6 +162,47 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
   });
   const [zoomPct, setZoomPct] = useState(100);
 
+  // Strictly clamp camera zoom & pan target so the screen never scrolls past the town edge or road ends!
+  const clampCamera = () => {
+    const c = camCtrlRef.current;
+    const el = mountRef.current;
+    const w = Math.max(1, el?.clientWidth ?? 960);
+    const h = Math.max(1, el?.clientHeight ?? 720);
+    const aspect = w / h;
+    const frustum = 23;
+    const mapW = TOWN_BOUNDS.maxX - TOWN_BOUNDS.minX;
+    const mapD = TOWN_BOUNDS.maxZ - TOWN_BOUNDS.minZ;
+    const cosY = Math.abs(Math.cos(c.yaw));
+    const sinY = Math.abs(Math.sin(c.yaw));
+
+    // Compute dynamic minimum zoom so even wide viewports can never zoom out past the town edges
+    const unitReachX = cosY * (frustum * aspect) * 0.5 + sinY * (frustum * 0.5 * 1.58);
+    const unitReachZ = sinY * (frustum * aspect) * 0.5 + cosY * (frustum * 0.5 * 1.58);
+    const minZoomForMap = Math.max(0.56, (unitReachX * 2) / mapW, (unitReachZ * 2) / mapD);
+    c.zoom = Math.min(2.1, Math.max(minZoomForMap, c.zoom));
+
+    const reachX = unitReachX / c.zoom;
+    const reachZ = unitReachZ / c.zoom;
+
+    // Account for elevated targetY shifting where the center ray hits y=0 ground plane
+    const groundShiftX = -Math.sin(c.yaw) * c.targetY * (34 / 28);
+    const groundShiftZ = -Math.cos(c.yaw) * c.targetY * (34 / 28);
+
+    const minTX = TOWN_BOUNDS.minX + reachX - groundShiftX;
+    const maxTX = TOWN_BOUNDS.maxX - reachX - groundShiftX;
+    const minTZ = TOWN_BOUNDS.minZ + reachZ - groundShiftZ;
+    const maxTZ = TOWN_BOUNDS.maxZ - reachZ - groundShiftZ;
+
+    c.targetX =
+      minTX <= maxTX
+        ? Math.min(maxTX, Math.max(minTX, c.targetX))
+        : (minTX + maxTX) * 0.5;
+    c.targetZ =
+      minTZ <= maxTZ
+        ? Math.min(maxTZ, Math.max(minTZ, c.targetZ))
+        : (minTZ + maxTZ) * 0.5;
+  };
+
   // Structural fingerprint (includes moving state start/end so packed boxes & moving cats build cleanly!)
   const structureKey = useMemo(() => {
     const nodeSig = state.nodes
@@ -283,7 +325,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     moverCats: AnimatedMoverCat[];
     ambientCats: AmbientCat[];
     spinners: THREE.Object3D[];
-    elevatorCar: THREE.Mesh | null;
+    elevatorCars: THREE.Mesh[];
     edgeMeshes: Map<string, THREE.Mesh>;
   } | null>(null);
 
@@ -295,13 +337,14 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       c.targetX = -2.2;
       c.targetY = midY;
       c.targetZ = 0.2;
-      c.zoom = Math.max(0.55, 0.95 - (stateRef.current.floorsUnlocked - 1) * 0.11);
-      setZoomPct(Math.round(c.zoom * 100));
+      c.zoom = Math.max(0.58, 0.95 - (stateRef.current.floorsUnlocked - 1) * 0.1);
     } else {
       c.targetY = (viewedFloor - 1) * FLOOR_HEIGHT + 1.2;
       c.targetX = viewedFloor === 1 ? -3.0 : 1.2;
       c.targetZ = 0.2;
     }
+    clampCamera();
+    setZoomPct(Math.round(c.zoom * 100));
   }, [viewedFloor]);
 
   // 1) Initialize Three.js Renderer, Isometric Camera, Lighting, and Static Campus Grounds ONCE
@@ -356,9 +399,9 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     const staticGroup = new THREE.Group();
     scene.add(staticGroup);
 
-    // Bright cheerful spring meadow lawn (generous backdrop when zoomed out)
+    // Bright cheerful spring meadow lawn (generous backdrop around the extended city)
     const grass = new THREE.Mesh(
-      new THREE.PlaneGeometry(220, 220),
+      new THREE.PlaneGeometry(340, 340),
       toonMat(0xd1eb9e)
     );
     grass.rotation.x = -Math.PI / 2;
@@ -376,13 +419,14 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     yardSlab.position.set(-16.9, -0.02, 0.0);
     staticGroup.add(yardSlab);
 
-    // Front asphalt street + bright white dashed center line (skipping intersections)
-    const street = inkedBox(146, 0.1, 4.4, 0xb0bac8, false, false);
-    street.position.set(-4, -0.07, 13.0);
+    // Front asphalt street extending past TOWN_BOUNDS (dashes skip every cross-street intersection!)
+    const street = inkedBox(212, 0.1, 4.4, 0xb0bac8, false, false);
+    street.position.set(-5, -0.07, 13.0);
     staticGroup.add(street);
 
-    for (let sx = -68; sx <= 58; sx += 3.6) {
-      if (Math.abs(sx - 20.5) < 3.4 || Math.abs(sx - -41.5) < 3.4) continue;
+    const nsRoadXs = [-68.5, -41.5, 20.5, 50.5];
+    for (let sx = -104; sx <= 94; sx += 3.6) {
+      if (nsRoadXs.some((nx) => Math.abs(sx - nx) < 3.4)) continue;
       const dash = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.02, 0.2), toonMat(0xfffdf7));
       dash.position.set(sx, -0.01, 13.0);
       staticGroup.add(dash);
@@ -432,9 +476,11 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       moverCats: [],
       ambientCats: [],
       spinners: [],
-      elevatorCar: null,
+      elevatorCars: [],
       edgeMeshes: new Map(),
     };
+    clampCamera();
+    setZoomPct(Math.round(camCtrlRef.current.zoom * 100));
 
     // --- MOUSE PAN / ZOOM / ROTATE / RAYCAST CLICK ---
     const raycaster = new THREE.Raycaster();
@@ -482,16 +528,19 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
 
       if (dragMode === 'ROTATE') {
         camCtrlRef.current.yaw = dragStart.yaw - dx * 0.006;
+        clampCamera();
+        setZoomPct(Math.round(camCtrlRef.current.zoom * 100));
         return;
       }
 
-      // Pan along camera right & ground-projected forward vectors
+      // Pan along camera right & ground-projected forward vectors, clamped strictly inside TOWN_BOUNDS
       const c = camCtrlRef.current;
       const worldPerPx = frustum / Math.max(1, container.clientHeight) / c.zoom;
       const right = new THREE.Vector3(Math.cos(c.yaw), 0, -Math.sin(c.yaw));
       const fwd = new THREE.Vector3(-Math.sin(c.yaw), 0, -Math.cos(c.yaw));
       c.targetX = dragStart.tx - (right.x * dx - fwd.x * dy * 1.4) * worldPerPx;
       c.targetZ = dragStart.tz - (right.z * dx - fwd.z * dy * 1.4) * worldPerPx;
+      clampCamera();
     };
 
     const onPointerUp = (e: PointerEvent) => {
@@ -550,7 +599,8 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const factor = Math.exp(-e.deltaY * 0.0013);
-      camCtrlRef.current.zoom = Math.min(2.1, Math.max(0.45, camCtrlRef.current.zoom * factor));
+      camCtrlRef.current.zoom = camCtrlRef.current.zoom * factor;
+      clampCamera();
       setZoomPct(Math.round(camCtrlRef.current.zoom * 100));
     };
 
@@ -573,6 +623,8 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       camera.bottom = -frustum / 2;
       camera.updateProjectionMatrix();
       renderer.setSize(nw, nh);
+      clampCamera();
+      setZoomPct(Math.round(camCtrlRef.current.zoom * 100));
     };
     const resizeObs = new ResizeObserver(onResize);
     resizeObs.observe(container);
@@ -603,11 +655,11 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       camera.zoom = c.zoom;
       camera.updateProjectionMatrix();
 
-      // Street cars & neighborhood city traffic cruising!
+      // Street cars & neighborhood city traffic cruising (wrapping outside camera bounds)!
       carRed.position.x += dt * 4.2;
-      if (carRed.position.x > 46) carRed.position.x = -56;
+      if (carRed.position.x > 88) carRed.position.x = -98;
       carMint.position.x -= dt * 3.6;
-      if (carMint.position.x < -56) carMint.position.x = 46;
+      if (carMint.position.x < -98) carMint.position.x = 88;
 
       for (const v of cityEnv.vehicles) {
         if (v.axis === 'x') {
@@ -677,11 +729,14 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
           sp.rotation.z += dt * 1.8 * (simMult || 0.3);
         }
 
-        // Animate Glass Elevator car riding between floors!
-        if (ctx.elevatorCar && st.floorsUnlocked > 1) {
+        // Animate Twin Glass Elevator cars gliding smoothly on counter-balanced schedules!
+        if (ctx.elevatorCars.length > 0 && st.floorsUnlocked > 1) {
           const maxH = (st.floorsUnlocked - 1) * FLOOR_HEIGHT;
-          const elevProgress = (Math.sin(t * 0.55) + 1) * 0.5;
-          ctx.elevatorCar.position.y = 1.05 + elevProgress * maxH;
+          ctx.elevatorCars.forEach((car, idx) => {
+            const phase = idx === 0 ? t * 0.55 : t * 0.55 + Math.PI;
+            const elevProgress = (Math.sin(phase) + 1) * 0.5;
+            car.position.y = 1.05 + elevProgress * maxH;
+          });
         }
 
         // Animate 3D Courier Cats on continuous round-trips (deliver box -> run back empty -> pick up next!)
@@ -900,7 +955,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     ctx.moverCats = [];
     ctx.ambientCats = [];
     ctx.spinners = [];
-    ctx.elevatorCar = null;
+    ctx.elevatorCars = [];
     ctx.edgeMeshes.clear();
 
     const st = stateRef.current;
@@ -950,10 +1005,12 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       slab.position.set(1.4, fy - 0.18, 0.0);
       floorGroup.add(slab);
 
-      // Warm sunny peach hardwood hallway strip
+      // Warm sunny peach hardwood hallway strip + Twin Elevator vestibule landing
       const hall = inkedBox(21.8, 0.08, 3.1, 0xffd7ab, false, true);
       hall.position.set(1.3, fy + 0.02, HALLWAY_Z);
-      floorGroup.add(hall);
+      const elevLanding = inkedBox(1.4, 0.08, 4.9, 0xffe0ba, false, true);
+      elevLanding.position.set(12.0, fy + 0.025, HALLWAY_Z);
+      floorGroup.add(hall, elevLanding);
 
       // Back cutaway walls (bright pastel mint-aqua with crisp white cap!)
       const backWallN = inkedBox(22.4, 2.6, 0.34, 0xa8e6dc, true, true);
@@ -1188,23 +1245,43 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       }
     }
 
-    // --- GLASS ELEVATOR SHAFT AT EAST END OF HALLWAY ---
+    // --- TWIN GLASS ELEVATOR SHAFTS AT EAST END OF HALLWAY ---
     const totalShaftH = Math.max(1, st.floorsUnlocked) * FLOOR_HEIGHT;
-    const shaftGlass = new THREE.Mesh(
-      new THREE.BoxGeometry(2.1, totalShaftH, 2.3),
-      new THREE.MeshToonMaterial({
-        color: 0xbae6fd,
-        transparent: true,
-        opacity: 0.36,
-      })
-    );
-    shaftGlass.position.set(ELEVATOR_X + 0.5, totalShaftH / 2, ELEVATOR_Z);
-    const shaftFrame = inkedBox(2.2, 0.25, 2.4, 0x9ec4be);
-    shaftFrame.position.set(ELEVATOR_X + 0.5, totalShaftH + 0.1, ELEVATOR_Z);
-    const elevCar = inkedBox(1.65, 1.9, 1.75, 0xfef08a, true, true);
-    elevCar.position.set(ELEVATOR_X + 0.5, 1.05, ELEVATOR_Z);
-    ctx.dynamicGroup.add(shaftGlass, shaftFrame, elevCar);
-    ctx.elevatorCar = elevCar;
+    const elevatorZs = [ELEVATOR_Z_NORTH, ELEVATOR_Z_SOUTH];
+    const carColors = [0xfef08a, 0xa7f3d0]; // Sunny Butter-Yellow & Mint twin elevator cars!
+    const shaftGlassMat = new THREE.MeshToonMaterial({
+      color: 0xbae6fd,
+      transparent: true,
+      opacity: 0.36,
+    });
+
+    // Shared sleek metallic bank canopy & center divider pillar
+    const bankRoof = inkedBox(2.25, 0.26, 5.05, 0x9ec4be);
+    bankRoof.position.set(ELEVATOR_X + 0.5, totalShaftH + 0.12, HALLWAY_Z);
+    const dividerPillar = inkedBox(0.32, totalShaftH, 0.32, 0x94a3b8);
+    dividerPillar.position.set(ELEVATOR_X + 0.5, totalShaftH / 2, HALLWAY_Z);
+    ctx.dynamicGroup.add(bankRoof, dividerPillar);
+
+    elevatorZs.forEach((ez, idx) => {
+      const shaftGlass = new THREE.Mesh(
+        new THREE.BoxGeometry(2.05, totalShaftH, 2.15),
+        shaftGlassMat
+      );
+      shaftGlass.position.set(ELEVATOR_X + 0.5, totalShaftH / 2, ez);
+
+      const motorCap = inkedBox(1.5, 0.42, 1.5, 0xcbd5e1);
+      motorCap.position.set(ELEVATOR_X + 0.5, totalShaftH + 0.44, ez);
+
+      const elevCar = inkedBox(1.6, 1.9, 1.65, carColors[idx], true, true);
+      const initY =
+        idx === 1 && st.floorsUnlocked > 1
+          ? 1.05 + (st.floorsUnlocked - 1) * FLOOR_HEIGHT
+          : 1.05;
+      elevCar.position.set(ELEVATOR_X + 0.5, initY, ez);
+
+      ctx.dynamicGroup.add(shaftGlass, motorCap, elevCar);
+      ctx.elevatorCars.push(elevCar);
+    });
 
     // --- BUILD OUTDOOR INDUSTRIAL YARD PADS (LOT 01-06 + optional West Annex LOT 07-12) ---
     if (viewedFloor === 1 || viewedFloor === 'ALL') {
@@ -1410,12 +1487,15 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
   }, [structureKey]);
 
   const zoomBy = (mult: number) => {
-    camCtrlRef.current.zoom = Math.min(2.1, Math.max(0.45, camCtrlRef.current.zoom * mult));
+    camCtrlRef.current.zoom = camCtrlRef.current.zoom * mult;
+    clampCamera();
     setZoomPct(Math.round(camCtrlRef.current.zoom * 100));
   };
 
   const rotateBy = (deltaRad: number) => {
     camCtrlRef.current.yaw += deltaRad;
+    clampCamera();
+    setZoomPct(Math.round(camCtrlRef.current.zoom * 100));
   };
 
   const resetCamera = () => {
@@ -1426,9 +1506,10 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
           ? ((state.floorsUnlocked - 1) * FLOOR_HEIGHT) / 2 + 1.4
           : (viewedFloor - 1) * FLOOR_HEIGHT + 1.2,
       targetZ: 0.2,
-      zoom: viewedFloor === 'ALL' ? Math.max(0.55, 0.92 - (state.floorsUnlocked - 1) * 0.1) : 0.95,
+      zoom: viewedFloor === 'ALL' ? Math.max(0.58, 0.92 - (state.floorsUnlocked - 1) * 0.09) : 0.95,
       yaw: Math.PI / 4,
     };
+    clampCamera();
     setZoomPct(Math.round(camCtrlRef.current.zoom * 100));
   };
 
