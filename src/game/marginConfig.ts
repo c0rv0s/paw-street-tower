@@ -382,10 +382,10 @@ export const BLUEPRINTS: Record<string, NodeBlueprint> = {
   },
   SELL_ENERGY: {
     id: 'SELL_ENERGY',
-    name: 'Grid Export Desk',
+    name: 'Energy Trading Desk',
     catTitle: 'Power Broker',
     catBreed: 'TUXEDO',
-    zone: 'OUTDOOR',
+    zone: 'BOTH',
     kind: 'SELLER',
     pipelineStage: 3,
     tier: 1,

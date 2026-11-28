@@ -200,7 +200,7 @@ export const UNLOCK_GUIDES: Record<UnlockGuideId, UnlockGuideDef> = {
       'Running tight on outdoor space? Click + EXPAND WEST YARD ($1,100) in the left Tower panel to double your outdoor yard to 12 lots (LOT 07–LOT 12)!',
     bullets: [
       'Expanding immediately paves LOT 07 & LOT 08 ready for building, with LOT 09–LOT 12 unlockable as needed.',
-      'Great for extra raw importers, Micro-Reactors, Grid Export Desks, or outdoor Catbox Storage.',
+      'Great for extra raw importers, Micro-Reactors, Energy Trading Desks, or outdoor Catbox Storage.',
     ],
     highlightTarget: 'YARD_BUY',
     playbookOrder: 5,
