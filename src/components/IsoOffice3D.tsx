@@ -441,13 +441,13 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.setSize(w, h);
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.needsUpdate = true;
     renderer.toneMapping = THREE.NoToneMapping;
     container.appendChild(renderer.domElement);
 
-    // Bright, crisp sunlit Office Cat lighting
+    // Bright, crisp sunlit Office Cat lighting (static 2048x2048 shadows baked on build = 0ms/frame!)
     const ambient = new THREE.AmbientLight(0xffffff, 0.55);
     scene.add(ambient);
 
@@ -457,12 +457,12 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     const sun = new THREE.DirectionalLight(0xfffaf0, 1.25);
     sun.position.set(22, 38, 20);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.left = -38;
     sun.shadow.camera.right = 38;
     sun.shadow.camera.top = 38;
     sun.shadow.camera.bottom = -38;
-    sun.shadow.bias = -0.0008;
+    sun.shadow.bias = -0.0005;
     scene.add(sun);
 
     // --- STATIC WORLD CAMPUS GROUNDS & SURROUNDING PASTEL CITY (BATCHED INTO ~8 DRAW CALLS!) ---
@@ -713,7 +713,6 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     // --- 60 FPS ANIMATION & DIRTY-FLAGGED PROJECTION LOOP ---
     let rafId = 0;
     let lastTime = performance.now();
-    let lastShadowMs = 0;
     let prevZoom = -1;
     let prevCamSig = '';
     const tmpVec = new THREE.Vector3();
@@ -984,12 +983,6 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
           ac.rig.rightLeg.rotation.x = -Math.sin(step) * 0.55;
           ac.rig.tail.rotation.y = Math.sin(t * 6) * 0.4;
         }
-      }
-
-      // Refresh shadow map at ~8 Hz (huge GPU win over 60 Hz shadow passes while keeping live shadows!)
-      if (now - lastShadowMs > 125) {
-        renderer.shadowMap.needsUpdate = true;
-        lastShadowMs = now;
       }
 
       renderer.render(scene, camera);
@@ -1337,7 +1330,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       motorCap.position.set(ELEVATOR_X + 0.5, totalShaftH + 0.44, ez);
       staticBuild.add(motorCap);
 
-      const elevCar = inkedBox(1.6, 1.9, 1.65, carColors[idx], true, true);
+      const elevCar = inkedBox(1.6, 1.9, 1.65, carColors[idx], false, true);
       const initY =
         idx === 1 && st.floorsUnlocked > 1
           ? 1.05 + (st.floorsUnlocked - 1) * FLOOR_HEIGHT

@@ -93,12 +93,15 @@ function markShared<T extends THREE.BufferGeometry>(geo: T): T {
   return geo;
 }
 
-// Shared low-poly smooth limb & crate geometries (reused across ALL cats!)
+// Shared low-poly smooth limb, crate & contact-shadow geometries (reused across ALL cats!)
 let sharedLegGeo: THREE.BufferGeometry | null = null;
 let sharedPawGeo: THREE.BufferGeometry | null = null;
 let sharedTailGeo: THREE.BufferGeometry | null = null;
 let sharedCrateGeo: THREE.BufferGeometry | null = null;
 let sharedCrateEdges: THREE.BufferGeometry | null = null;
+let sharedCatShadowGeo: THREE.BufferGeometry | null = null;
+let sharedCatShadowMat: THREE.MeshBasicMaterial | null = null;
+let sharedCarShadowGeo: THREE.BufferGeometry | null = null;
 
 function getSharedLimbGeos() {
   if (!sharedLegGeo) {
@@ -107,6 +110,18 @@ function getSharedLimbGeos() {
     sharedTailGeo = markShared(new THREE.CapsuleGeometry(0.055, 0.22, 4, 8));
     sharedCrateGeo = markShared(new THREE.BoxGeometry(0.36, 0.32, 0.36));
     sharedCrateEdges = markShared(new THREE.EdgesGeometry(sharedCrateGeo));
+    const disc = new THREE.CircleGeometry(0.34, 14);
+    disc.rotateX(-Math.PI / 2);
+    sharedCatShadowGeo = markShared(disc);
+    sharedCatShadowMat = new THREE.MeshBasicMaterial({
+      color: 0x3b2d36,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    });
+    const carSh = new THREE.PlaneGeometry(1.62, 0.94);
+    carSh.rotateX(-Math.PI / 2);
+    sharedCarShadowGeo = markShared(carSh);
   }
   return {
     leg: sharedLegGeo,
@@ -114,6 +129,9 @@ function getSharedLimbGeos() {
     tail: sharedTailGeo!,
     crate: sharedCrateGeo!,
     crateEdges: sharedCrateEdges!,
+    catShadow: sharedCatShadowGeo!,
+    catShadowMat: sharedCatShadowMat!,
+    carShadow: sharedCarShadowGeo!,
   };
 }
 
@@ -161,6 +179,7 @@ export interface CatMeshRig {
   leftLeg: THREE.Mesh;
   rightLeg: THREE.Mesh;
   tail: THREE.Mesh;
+  shadow: THREE.Mesh;
   crate?: THREE.Mesh;
 }
 
@@ -399,9 +418,16 @@ export function createChubbyCat(
   body.position.y = 0.08;
   group.add(body);
 
+  // Grounded 60 FPS contact shadow right beneath the cat's feet (never lags or detaches!)
+  const shadow = new THREE.Mesh(limbs.catShadow, limbs.catShadowMat);
+  shadow.position.set(0, 0.025, 0);
+  shadow.renderOrder = 1;
+  group.add(shadow);
+
   // Baked static head/torso/ears/sweater/accessories + facial features + outline + whiskers
+  // (Cats use crisp grounded contact shadows instead of directional shadow-map lag!)
   const bodyMesh = new THREE.Mesh(tpl.toonGeo, getCatToonVertexMat());
-  bodyMesh.castShadow = true;
+  bodyMesh.castShadow = false;
   const faceMesh = new THREE.Mesh(tpl.basicGeo, getCatBasicVertexMat());
   const outlineMesh = new THREE.Mesh(tpl.outlineGeo, getCatOutlineMat());
   const whiskers = new THREE.LineSegments(tpl.whiskerGeo, inkLineMat);
@@ -431,7 +457,7 @@ export function createChubbyCat(
   let crate: THREE.Mesh | undefined;
   if (role === 'COURIER' && crateColor) {
     crate = new THREE.Mesh(limbs.crate, toonMat(crateColor));
-    crate.castShadow = true;
+    crate.castShadow = false;
     crate.add(new THREE.LineSegments(limbs.crateEdges, inkLineMat));
     crate.position.set(0, 0.96, 0.08);
     body.add(crate);
@@ -439,7 +465,7 @@ export function createChubbyCat(
     rightPaw.position.set(0.2, 0.72, 0.12);
   }
 
-  return { group, body, leftPaw, rightPaw, leftLeg, rightLeg, tail, crate };
+  return { group, body, leftPaw, rightPaw, leftLeg, rightLeg, tail, shadow, crate };
 }
 
 /**
@@ -571,6 +597,7 @@ export function createWorkstationUnit(
 
   const catRig = createChubbyCat(breed, kind);
   catRig.group.position.set(0, 0.18, -0.26);
+  catRig.shadow.visible = false; // Seated on swivel chair/stool (chair casts baked shadow on floor!)
   catRig.leftLeg.position.set(-0.13, 0.09, 0.14);
   catRig.rightLeg.position.set(0.13, 0.09, 0.14);
   catRig.leftLeg.rotation.x = -0.85;
@@ -757,13 +784,14 @@ export function createPuffyTree(scale = 1, castShadow = true): THREE.Group {
 }
 
 /**
- * Tiny cute cartoon car for the street (baked into 2 crisp draw calls!)
+ * Tiny cute cartoon car for the street (uses grounded undercarriage shadow so it never lags!)
  */
 export function createTinyCar(color: number): THREE.Group {
   const g = new THREE.Group();
-  const body = inkedBox(1.5, 0.45, 0.82, color);
+  const limbs = getSharedLimbGeos();
+  const body = inkedBox(1.5, 0.45, 0.82, color, false, true);
   body.position.y = 0.32;
-  const cabin = inkedBox(0.85, 0.38, 0.72, 0xfffdf8);
+  const cabin = inkedBox(0.85, 0.38, 0.72, 0xfffdf8, false, true);
   cabin.position.set(-0.08, 0.68, 0);
   const wheelGeo = new THREE.CylinderGeometry(0.17, 0.17, 0.14, 12);
   const wheelMat = toonMat(0x334155);
@@ -778,6 +806,8 @@ export function createTinyCar(color: number): THREE.Group {
     w.position.set(wx, 0.17, wz);
     g.add(w);
   }
-  g.add(body, cabin);
+  const carShadow = new THREE.Mesh(limbs.carShadow, limbs.catShadowMat);
+  carShadow.position.set(0, 0.025, 0);
+  g.add(body, cabin, carShadow);
   return g;
 }

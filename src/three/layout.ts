@@ -86,6 +86,7 @@ export function buildCourierWaypoints(
   const yardLaneX = -11.3;
 
   if (aFloor === bFloor) {
+    if (visibleFloor !== 'ALL' && visibleFloor !== aFloor) return [];
     const floorY = (aFloor - 1) * FLOOR_HEIGHT;
     const pts: { x: number; y: number; z: number }[] = [
       { x: a.x, y: floorY, z: a.z },
