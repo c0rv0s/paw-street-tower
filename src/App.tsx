@@ -653,18 +653,21 @@ export const App: React.FC = () => {
                     key={rId}
                     className={`market-row ${isShocked ? 'shocked' : ''}`}
                   >
-                    <div className="m-name">
-                      <span
-                        className="swatch"
-                        style={{ backgroundColor: def.color }}
-                      />
-                      <b>{def.short}</b>
-                      <span className="m-tier">T{def.tier}</span>
+                    <div className="m-name-col" title={`${def.name} (${def.short})`}>
+                      <div className="m-name">
+                        <span
+                          className="swatch"
+                          style={{ backgroundColor: def.color }}
+                        />
+                        <b>{def.short}</b>
+                        <span className="m-tier">T{def.tier}</span>
+                      </div>
+                      <span className="m-fullname">{def.name}</span>
                     </div>
                     <Sparkline
                       data={m.history}
                       color={def.color}
-                      width={58}
+                      width={52}
                       height={16}
                       refLine={def.basePrice}
                     />
@@ -806,8 +809,11 @@ export const App: React.FC = () => {
                         <span className="c-timer">{Math.ceil(c.remainingSec)}s</span>
                       </div>
                       <div className="c-body">
-                        Ship <b>{c.requiredQty} {res.short}</b> @{' '}
-                        <b className="pos">${c.pricePerUnit.toFixed(1)}/u</b>
+                        Ship{' '}
+                        <b>
+                          {c.requiredQty} {res.name} ({res.short})
+                        </b>{' '}
+                        @ <b className="pos">${c.pricePerUnit.toFixed(1)}/u</b>
                       </div>
                       <div className="c-meta">
                         <span className="pos">Bonus +${c.bonusCash}</span>

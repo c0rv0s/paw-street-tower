@@ -450,12 +450,29 @@ button:disabled {
 
 .market-row {
   display: grid;
-  grid-template-columns: 72px 62px 1fr;
+  grid-template-columns: 108px 54px 1fr;
   align-items: center;
-  gap: 6px;
-  padding: 3px 6px;
+  gap: 5px;
+  padding: 4px 6px;
   border-radius: 6px;
   background: #f9f4e8;
+}
+
+.m-name-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+
+.m-fullname {
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-left: 13px;
 }
 
 .market-row.shocked {
@@ -1707,31 +1724,159 @@ button:disabled {
   color: #0369a1;
 }
 
-/* STORAGE BUFFER RESOURCE SELECTOR */
+/* STORAGE BUFFER RESOURCE SELECTOR & DEDICATED STORAGE INSPECTOR */
+.ticker-pill {
+  display: inline-block;
+  font-size: 8.5px;
+  font-weight: 900;
+  color: #ffffff;
+  padding: 1px 5px;
+  border-radius: 4px;
+  letter-spacing: 0.04em;
+  vertical-align: middle;
+}
+
+.bp-name-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.insp-item-banner {
+  font-size: 10px;
+  line-height: 1.35;
+  color: #4b3d30;
+  background: #f7f1e3;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 4px 8px;
+  margin-bottom: 7px;
+}
+
+.storage-hero-card {
+  background: #f8f4ea;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 8px 9px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.storage-hero-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.storage-hero-lbl {
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+
+.storage-hero-qty {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.storage-pct-pill {
+  font-size: 9px;
+  font-weight: 900;
+  color: #ffffff;
+  padding: 2px 6px;
+  border-radius: 99px;
+}
+
+.storage-bar-track {
+  height: 10px;
+  background: #e5dcc8;
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+.storage-bar-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.15s linear;
+}
+
+.storage-hero-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+}
+
+.storage-other-note {
+  font-size: 9.5px;
+  color: #92400e;
+  background: #fef3c7;
+  border-radius: 5px;
+  padding: 2px 6px;
+}
+
 .storage-res-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 5px;
   margin-top: 4px;
 }
 
 .storage-res-btn {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-start;
   justify-content: center;
-  gap: 5px;
-  padding: 5px 4px;
+  gap: 1px;
+  padding: 5px 7px;
   font-size: 10px;
-  font-weight: 800;
+  font-weight: 700;
   border-radius: 7px;
   border-bottom-width: 2px;
+  text-align: left;
+}
+
+.storage-res-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+}
+
+.storage-res-name {
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  padding-left: 13px;
 }
 
 .storage-res-btn.active {
   border-width: 2px;
 }
 
-/* ROLE-TINTED FLOATING TAGS (FAB vs SALES vs AI) */
+.storage-tag-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 800;
+}
+
+/* ROLE-TINTED FLOATING TAGS (FAB vs SALES vs AI vs STORAGE) */
+.iso-tag.role-warehouse {
+  background: rgba(252, 249, 240, 0.97);
+}
 .iso-tag.role-seller {
   background: rgba(236, 253, 245, 0.96);
 }

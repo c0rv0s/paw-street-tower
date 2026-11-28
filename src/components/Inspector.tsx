@@ -108,7 +108,9 @@ export const Inspector: React.FC<InspectorProps> = ({
         </div>
         <div className="insp-kv">
           <span>CARGO</span>
-          <strong style={{ color: res.color }}>{res.name}</strong>
+          <strong style={{ color: res.color }}>
+            {res.name} ({res.short})
+          </strong>
         </div>
         <div className="insp-kv">
           <span>ROUTE</span>
@@ -208,6 +210,8 @@ export const Inspector: React.FC<InspectorProps> = ({
         const renderYardCard = (bp: NodeBlueprint) => {
           const canAfford = state.cash >= bp.buildCost;
           const isTutTarget = tutorialHighlight?.blueprintId === bp.id;
+          const res = bp.resource ? RESOURCES[bp.resource] : null;
+          const resLabel = res ? `${res.name} (${res.short})` : '';
           return (
             <button
               key={bp.id}
@@ -217,17 +221,24 @@ export const Inspector: React.FC<InspectorProps> = ({
               onClick={() => onBuildInSlot(bp.id, selectedSlotId)}
             >
               <div className="bp-top">
-                <strong>{bp.name}</strong>
+                <strong className="bp-name-row">
+                  {bp.name}
+                  {res && (
+                    <span className="ticker-pill" style={{ backgroundColor: res.color }}>
+                      {res.short}
+                    </span>
+                  )}
+                </strong>
                 <span className="bp-cost">${bp.buildCost.toLocaleString()}</span>
               </div>
               <div className="bp-desc">
                 {bp.kind === 'IMPORTER'
-                  ? `Step 1 Supply · Buys ${bp.resource} @ spot (${bp.baseRate}/s)`
+                  ? `Step 1 Supply · Buys ${resLabel} @ spot (${bp.baseRate}/s)`
                   : bp.kind === 'GENERATOR'
-                  ? `Step 1 Power · Makes ${bp.resource} @ $${bp.operatingCostPerSec}/s fixed`
+                  ? `Step 1 Power · Makes ${resLabel} @ $${bp.operatingCostPerSec}/s fixed`
                   : bp.kind === 'SELLER'
-                  ? `Step 3 Export · Sells surplus ${bp.resource}`
-                  : `Buffer · Stores ${bp.storageCapacity}u for arbitrage`}
+                  ? `Step 3 Sell · Sells ${resLabel} (${bp.baseRate}/s)`
+                  : `Storage Buffer · Holds ${bp.storageCapacity}u of any chosen item`}
               </div>
             </button>
           );
@@ -358,6 +369,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                       const missing = inputs.filter((r) => !producedOnCampus.has(r));
                       const ready = missing.length === 0;
                       const isTutTarget = tutorialHighlight?.blueprintId === bp.id;
+                      const outRes = bp.recipe ? RESOURCES[bp.recipe.output] : null;
                       return (
                         <button
                           key={bp.id}
@@ -367,18 +379,31 @@ export const Inspector: React.FC<InspectorProps> = ({
                           onClick={() => onBuildInSlot(bp.id, selectedSlotId)}
                         >
                           <div className="bp-top">
-                            <strong>{bp.name}</strong>
+                            <strong className="bp-name-row">
+                              {bp.name}
+                              {outRes && (
+                                <span
+                                  className="ticker-pill"
+                                  style={{ backgroundColor: outRes.color }}
+                                >
+                                  {outRes.short}
+                                </span>
+                              )}
+                            </strong>
                             <span className="bp-cost">${bp.buildCost.toLocaleString()}</span>
                           </div>
-                          {bp.recipe && (
+                          {bp.recipe && outRes && (
                             <div className="bp-recipe-row">
                               <span className="bp-desc">
                                 {Object.entries(bp.recipe.inputs)
-                                  .map(([r, q]) => `${q} ${RESOURCES[r as ResourceId].short}`)
+                                  .map(([r, q]) => {
+                                    const d = RESOURCES[r as ResourceId];
+                                    return `${q} ${d.short}`;
+                                  })
                                   .join(' + ')}
                                 {' ➔ '}
                                 <b>
-                                  {bp.recipe.outputQty} {RESOURCES[bp.recipe.output].short}
+                                  {bp.recipe.outputQty} {outRes.name} ({outRes.short})
                                 </b>
                               </span>
                               <span className={`ready-pill ${ready ? 'ok' : 'wait'}`}>
@@ -403,6 +428,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                 const canAfford = state.cash >= bp.buildCost;
                 const isMade = bp.resource ? producedOnCampus.has(bp.resource) : false;
                 const isTutTarget = tutorialHighlight?.blueprintId === bp.id;
+                const sellRes = bp.resource ? RESOURCES[bp.resource] : null;
                 return (
                   <button
                     key={bp.id}
@@ -412,12 +438,26 @@ export const Inspector: React.FC<InspectorProps> = ({
                     onClick={() => onBuildInSlot(bp.id, selectedSlotId)}
                   >
                     <div className="bp-top">
-                      <strong>{bp.name}</strong>
+                      <strong className="bp-name-row">
+                        {bp.name}
+                        {sellRes && (
+                          <span
+                            className="ticker-pill"
+                            style={{ backgroundColor: sellRes.color }}
+                          >
+                            {sellRes.short}
+                          </span>
+                        )}
+                      </strong>
                       <span className="bp-cost">${bp.buildCost.toLocaleString()}</span>
                     </div>
                     <div className="bp-recipe-row">
                       <span className="bp-desc">
-                        Sells <b>{bp.resource ? RESOURCES[bp.resource].name : ''}</b> ({bp.baseRate}/s)
+                        Sells{' '}
+                        <b>
+                          {sellRes ? `${sellRes.name} (${sellRes.short})` : ''}
+                        </b>{' '}
+                        ({bp.baseRate}/s)
                       </span>
                       {isMade && <span className="ready-pill ok">★ YOU MAKE THIS</span>}
                     </div>
@@ -504,7 +544,12 @@ export const Inspector: React.FC<InspectorProps> = ({
   const meta = getSlotMeta(selectedNode.slotId);
   const upgCost = getNodeUpgradeCost(selectedNode);
   const cap = getNodeStorageCap(selectedNode);
+  const nextCap = Math.round(bp.storageCapacity * (1 + selectedNode.level * 0.55));
   const resDef = bp.resource ? RESOURCES[bp.resource] : null;
+  const storedResDef = selectedNode.storedResource
+    ? RESOURCES[selectedNode.storedResource]
+    : null;
+  const outResDef = bp.recipe ? RESOURCES[bp.recipe.output] : null;
   const spotPrice = bp.resource ? state.market[bp.resource].price : null;
   const unitMargin =
     bp.kind === 'PROCESSOR' ? computeProcessorUnitMargin(selectedNode, state) : null;
@@ -513,7 +558,9 @@ export const Inspector: React.FC<InspectorProps> = ({
   const catCount = getVisibleCatCount(selectedNode);
   const nextCatBonus = catCount < 6 && bp.kind !== 'WAREHOUSE' ? ' (+1 🐱)' : '';
   const stageBadge =
-    bp.pipelineStage === 1
+    bp.kind === 'WAREHOUSE'
+      ? '📦 STORAGE'
+      : bp.pipelineStage === 1
       ? 'STEP 1 · SUPPLY'
       : bp.pipelineStage === 2
       ? 'STEP 2 · CRAFT'
@@ -525,45 +572,152 @@ export const Inspector: React.FC<InspectorProps> = ({
     (e) => e.fromId === selectedNode.id || e.toId === selectedNode.id
   );
 
+  // Storage fullness calculations (for WAREHOUSE dedicated card)
+  let totalStoredUnits = 0;
+  const otherStoredEntries: [ResourceId, number][] = [];
+  if (bp.kind === 'WAREHOUSE') {
+    for (const [rKey, qty] of Object.entries(selectedNode.inventory)) {
+      const val = qty ?? 0;
+      totalStoredUnits += val;
+      if (val > 0.05 && rKey !== selectedNode.storedResource) {
+        otherStoredEntries.push([rKey as ResourceId, val]);
+      }
+    }
+  }
+  const storageFillPct =
+    bp.kind === 'WAREHOUSE' ? Math.min(100, Math.round((totalStoredUnits / Math.max(1, cap)) * 100)) : 0;
+  const storageBarColor =
+    storageFillPct >= 95
+      ? '#ef4444'
+      : storageFillPct >= 80
+      ? '#f59e0b'
+      : storedResDef?.color ?? '#64748b';
+
+  const headerTitle =
+    bp.kind === 'WAREHOUSE'
+      ? `${meta?.label} · Storage ${storedResDef ? storedResDef.short : '(Unset)'}`
+      : `${meta?.label} · ${selectedNode.label}`;
+
   return (
     <div className="panel inspector">
       <div className="panel-title insp-head-row">
-        <span style={{ borderLeft: `4px solid ${bp.color}`, paddingLeft: 7 }}>
-          {meta?.label} · {selectedNode.label}
+        <span style={{ borderLeft: `4px solid ${storedResDef?.color ?? bp.color}`, paddingLeft: 7 }}>
+          {headerTitle}
         </span>
         <span className="zone-badge">
-          {stageBadge} · 🐱×{catCount}
+          {stageBadge} · Lv.{selectedNode.level}
         </span>
       </div>
 
-      <div className="insp-grid">
-        <div className="insp-stat">
-          <span className="lbl">NET CASH/S</span>
-          <strong className={selectedNode.netCashPerSec >= 0 ? 'pos' : 'neg'}>
-            {selectedNode.netCashPerSec >= 0 ? '+' : '-'}${Math.abs(selectedNode.netCashPerSec).toFixed(2)}/s
-          </strong>
+      {/* Clear item/recipe subtitle so tickers & item names are always connected */}
+      {bp.kind === 'PROCESSOR' && bp.recipe && outResDef && (
+        <div className="insp-item-banner">
+          <span>
+            Crafts{' '}
+            <strong style={{ color: outResDef.color }}>
+              {outResDef.name} ({outResDef.short})
+            </strong>
+            {' ← '}
+            {Object.entries(bp.recipe.inputs)
+              .map(([r, q]) => {
+                const d = RESOURCES[r as ResourceId];
+                return `${q} ${d.name} (${d.short})`;
+              })
+              .join(' + ')}
+          </span>
         </div>
-        <div className="insp-stat">
-          <span className="lbl">WORK RATE</span>
-          <strong>{Math.round(selectedNode.utilization * 100)}%</strong>
+      )}
+      {(bp.kind === 'SELLER' || bp.kind === 'IMPORTER' || bp.kind === 'GENERATOR') && resDef && (
+        <div className="insp-item-banner">
+          <span>
+            {bp.kind === 'SELLER' ? 'Sells' : bp.kind === 'GENERATOR' ? 'Generates' : 'Imports'}{' '}
+            <strong style={{ color: resDef.color }}>
+              {resDef.name} ({resDef.short})
+            </strong>
+            {' · Stock: '}
+            <b>
+              {(selectedNode.inventory[resDef.id] ?? 0).toFixed(1)}/{cap}u
+            </b>
+          </span>
         </div>
-        <div className="insp-stat">
-          <span className="lbl">ROOM CAP</span>
-          <strong>{cap} u</strong>
-        </div>
-        {unitMargin !== null && (
-          <div className="insp-stat">
-            <span className="lbl">UNIT MARGIN</span>
-            <strong className={unitMargin >= 0 ? 'pos' : 'neg'}>
-              {unitMargin >= 0 ? '+' : '-'}${Math.abs(unitMargin).toFixed(2)}
+      )}
+
+      {bp.kind === 'WAREHOUSE' ? (
+        <div className="storage-hero-card">
+          <div className="storage-hero-top">
+            <span className="storage-hero-lbl">STORAGE FULLNESS</span>
+            <strong className="storage-hero-qty">
+              {totalStoredUnits.toFixed(1)} / {cap} u{' '}
+              <span
+                className="storage-pct-pill"
+                style={{ backgroundColor: storageBarColor }}
+              >
+                {storageFillPct}% FULL
+              </span>
             </strong>
           </div>
-        )}
-      </div>
+          <div className="storage-bar-track">
+            <div
+              className="storage-bar-fill"
+              style={{ width: `${storageFillPct}%`, backgroundColor: storageBarColor }}
+            />
+          </div>
+          <div className="storage-hero-meta">
+            <span>
+              Item:{' '}
+              {storedResDef ? (
+                <strong style={{ color: storedResDef.color }}>
+                  {storedResDef.name} ({storedResDef.short})
+                </strong>
+              ) : (
+                <strong>Pick below</strong>
+              )}
+            </span>
+            <span className={selectedNode.netCashPerSec < -0.005 ? 'neg' : 'muted'}>
+              Fee: {selectedNode.netCashPerSec < -0.005 ? `-$${Math.abs(selectedNode.netCashPerSec).toFixed(2)}/s` : 'Free'}
+            </span>
+          </div>
+          {otherStoredEntries.length > 0 && (
+            <div className="storage-other-note">
+              Leftover stock:{' '}
+              {otherStoredEntries
+                .map(([r, q]) => `${q.toFixed(1)} ${RESOURCES[r].short}`)
+                .join(', ')}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="insp-grid">
+            <div className="insp-stat">
+              <span className="lbl">NET CASH/S</span>
+              <strong className={selectedNode.netCashPerSec >= 0 ? 'pos' : 'neg'}>
+                {selectedNode.netCashPerSec >= 0 ? '+' : '-'}${Math.abs(selectedNode.netCashPerSec).toFixed(2)}/s
+              </strong>
+            </div>
+            <div className="insp-stat">
+              <span className="lbl">WORK RATE</span>
+              <strong>{Math.round(selectedNode.utilization * 100)}%</strong>
+            </div>
+            <div className="insp-stat">
+              <span className="lbl">ROOM CAP</span>
+              <strong>{cap} u · 🐱×{catCount}</strong>
+            </div>
+            {unitMargin !== null && (
+              <div className="insp-stat">
+                <span className="lbl">UNIT MARGIN</span>
+                <strong className={unitMargin >= 0 ? 'pos' : 'neg'}>
+                  {unitMargin >= 0 ? '+' : '-'}${Math.abs(unitMargin).toFixed(2)}
+                </strong>
+              </div>
+            )}
+          </div>
 
-      <div className="insp-status">
-        STATUS: <strong>{selectedNode.status}</strong> — {selectedNode.statusDetail}
-      </div>
+          <div className="insp-status">
+            STATUS: <strong>{selectedNode.status}</strong> — {selectedNode.statusDetail}
+          </div>
+        </>
+      )}
 
       {relatedEdges.length > 0 && (
         <div className="route-chip-row">
@@ -622,9 +776,13 @@ export const Inspector: React.FC<InspectorProps> = ({
                       backgroundColor: active ? `${def.color}22` : undefined,
                     }}
                     onClick={() => onSetWarehouseResource(selectedNode.id, rId)}
+                    title={`${def.name} (${def.short})`}
                   >
-                    <span className="swatch" style={{ backgroundColor: def.color }} />
-                    <span>{def.short}</span>
+                    <span className="storage-res-top">
+                      <span className="swatch" style={{ backgroundColor: def.color }} />
+                      <strong>{def.short}</strong>
+                    </span>
+                    <span className="storage-res-name">{def.name}</span>
                   </button>
                 );
               })}
@@ -883,7 +1041,9 @@ export const Inspector: React.FC<InspectorProps> = ({
           disabled={state.cash < upgCost || Boolean(selectedNode.moving)}
           onClick={() => onUpgradeNode(selectedNode.id)}
         >
-          UPGRADE Lv.{selectedNode.level + 1}{nextCatBonus} (${upgCost.toLocaleString()})
+          {bp.kind === 'WAREHOUSE'
+            ? `EXPAND STORAGE Lv.${selectedNode.level + 1} (+${nextCap - cap}u) ($${upgCost.toLocaleString()})`
+            : `UPGRADE Lv.${selectedNode.level + 1}${nextCatBonus} ($${upgCost.toLocaleString()})`}
         </button>
         <button
           className="btn-secondary"

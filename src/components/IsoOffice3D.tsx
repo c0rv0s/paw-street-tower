@@ -4,6 +4,7 @@ import { Edge, NodeInstance, SimState } from '../engine/types';
 import { BLUEPRINTS, RESOURCES } from '../game/marginConfig';
 import {
   getFloorSlots,
+  getNodeStorageCap,
   getSlotMeta,
   getSlotUnlockCost,
   getVisibleCatCount,
@@ -1562,10 +1563,18 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
               !node.moving &&
               (movingZone === 'BOTH' || movingZone === meta?.zone) &&
               (bp?.zone === 'BOTH' || bp?.zone === getSlotMeta(movingNode!.slotId)?.zone);
-            const bufferTag =
-              bp?.kind === 'WAREHOUSE' && node.storedResource
-                ? ` [${RESOURCES[node.storedResource].short}]`
-                : '';
+            const isWarehouse = bp?.kind === 'WAREHOUSE';
+            const storedRes =
+              isWarehouse && node.storedResource ? RESOURCES[node.storedResource] : null;
+            const whCap = isWarehouse ? getNodeStorageCap(node) : 0;
+            const whTotal = isWarehouse
+              ? Object.values(node.inventory).reduce((sum, v) => sum + (v ?? 0), 0)
+              : 0;
+            const whFillPct =
+              isWarehouse && whCap > 0 ? Math.min(100, Math.round((whTotal / whCap) * 100)) : 0;
+            const tagAccentColor = isMoveTarget
+              ? '#10b981'
+              : storedRes?.color ?? bp?.color;
 
             const moodIcon = node.moving
               ? '📦'
@@ -1575,7 +1584,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
               ? '📦!'
               : node.status === 'NO_CASH'
               ? '💸'
-              : node.status === 'RULE_PAUSED' || node.status === 'IDLE'
+              : node.status === 'RULE_PAUSED' || (node.status === 'IDLE' && !isWarehouse)
               ? '💤'
               : null;
 
@@ -1609,7 +1618,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
                 } ${isMoveTarget ? 'target-valid' : ''} ${
                   isTutorialTarget ? 'tutorial-pulse' : ''
                 }`}
-                style={{ borderColor: isMoveTarget ? '#10b981' : bp?.color }}
+                style={{ borderColor: tagAccentColor }}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (movingNode) {
@@ -1622,13 +1631,29 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
               >
                 <div className="iso-tag-top">
                   {isTutorialTarget && <span className="tut-tag-star">★</span>}
-                  <span className="room-num" style={{ backgroundColor: bp?.color }}>
+                  <span
+                    className="room-num"
+                    style={{ backgroundColor: storedRes?.color ?? bp?.color }}
+                  >
                     {roleEmoji} {meta?.label}
                   </span>
-                  <span className="tag-name">
-                    {node.label}
-                    {bufferTag}
-                  </span>
+                  {isWarehouse ? (
+                    <span className="storage-tag-label">
+                      Storage{' '}
+                      {storedRes ? (
+                        <span
+                          className="ticker-pill"
+                          style={{ backgroundColor: storedRes.color }}
+                        >
+                          {storedRes.short}
+                        </span>
+                      ) : (
+                        <span className="muted">?</span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="tag-name">{node.label}</span>
+                  )}
                   {node.rules.aiManaged && state.activeAiTier > 0 && (
                     <span className="tag-ai">AI</span>
                   )}
@@ -1639,6 +1664,24 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
                     <span style={{ color: '#b45309' }}>
                       Moving... {Math.round(node.moving.progress * 100)}%
                     </span>
+                  ) : isWarehouse ? (
+                    <>
+                      <span>
+                        {Math.round(whTotal)} / {whCap}u
+                      </span>
+                      <span
+                        style={{
+                          color:
+                            whFillPct >= 95
+                              ? '#dc2626'
+                              : whFillPct >= 80
+                              ? '#d97706'
+                              : '#15803d',
+                        }}
+                      >
+                        {whFillPct}% full
+                      </span>
+                    </>
                   ) : (
                     <>
                       <span>🐱×{cats} · Lv.{node.level}</span>
