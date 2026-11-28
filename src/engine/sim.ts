@@ -28,7 +28,7 @@ import {
 import { TUTORIAL_STEP_ORDER, TUTORIAL_STEPS } from '../game/tutorialConfig';
 import { simAudio } from './audio';
 
-export const SIM_VERSION = 6;
+export const SIM_VERSION = 7;
 
 export function createTutorialState(enabled: boolean): TutorialState {
   return {
@@ -218,8 +218,9 @@ export function getNodeInputResources(node: NodeInstance): ResourceId[] {
  *     Producers(R) -> Storage(R) -> Consumers(R)  [Storage acts strictly as intermediary hub!]
  * - Otherwise (no Storage assigned to R):
  *     Producers(R) -> Consumers(R) directly!
- * - Craft Desks & AI Hubs default to HIGH priority (3) when a Sales Desk also competes for R,
- *   while preserving any custom priority/level upgrades on existing routes.
+ * - Craft Desks & Sales Desks share NORMAL priority (2) by default so multiple destinations
+ *   receive stock proportionally to their demand! (AI Hubs default to HIGH priority 3 so
+ *   autopilot stays fueled, and players can customize any route's priority in the Inspector.)
  */
 export function syncAutoRoutes(state: SimState): SimState {
   const existingByKey = new Map<string, Edge>();
@@ -297,17 +298,12 @@ export function syncAutoRoutes(state: SimState): SimState {
     const storages = storagesByRes.get(res) ?? [];
     const consumers = consumersByRes.get(res) ?? [];
 
-    const hasCraftOrAiConsumer = consumers.some((c) => {
-      const k = BLUEPRINTS[c.blueprintId]?.kind;
-      return k === 'PROCESSOR' || k === 'AI_HUB';
-    });
-
     const consumerPriority = (c: NodeInstance): EdgePriority => {
       const k = BLUEPRINTS[c.blueprintId]?.kind;
+      // Keep AI Hubs on HIGH priority so autopilot stays fueled;
+      // Craft Desks & Sales Desks both default to NORMAL (2) so supplies split proportionally!
       if (k === 'AI_HUB') return 3;
-      if (k === 'PROCESSOR') return hasCraftOrAiConsumer ? 3 : 2;
-      // Sellers yield to active Craft/AI consumers if both want the same resource!
-      return hasCraftOrAiConsumer ? 1 : 2;
+      return 2;
     };
 
     if (storages.length > 0) {
@@ -647,8 +643,10 @@ export function migrateSimState(raw: unknown): SimState | null {
     });
 
   const validNodeIds = new Set(migratedNodes.map((n) => n.id));
+  const nodeByIdMig = new Map(migratedNodes.map((n) => [n.id, n]));
   const upgrades: UpgradeId[] = Array.isArray(s.upgrades) ? s.upgrades : [];
   const hasBulk = upgrades.includes('BULK_FREIGHT');
+  const needsProportionalPrioMigration = (s.version ?? 0) < 7;
 
   const migratedEdges: Edge[] = s.edges
     .filter(
@@ -657,11 +655,23 @@ export function migrateSimState(raw: unknown): SimState | null {
         validNodeIds.has(e.toId) &&
         Boolean(RESOURCES[e.resource])
     )
-    .map((e) => ({
-      ...e,
-      priority: (e.priority ?? 2) as EdgePriority,
-      capacityPerSec: e.capacityPerSec || getEdgeCapacity(e.level ?? 1, hasBulk),
-    }));
+    .map((e) => {
+      let prio = (e.priority ?? 2) as EdgePriority;
+      if (needsProportionalPrioMigration) {
+        // Migrate old auto-assigned Craft=3 / Seller=1 priorities to balanced NORMAL (2)
+        // so competing Craft & Trading desks split supplies proportionally!
+        const toNode = nodeByIdMig.get(e.toId);
+        const toKind = toNode ? BLUEPRINTS[toNode.blueprintId]?.kind : null;
+        if (toKind === 'PROCESSOR' || toKind === 'SELLER') {
+          prio = 2;
+        }
+      }
+      return {
+        ...e,
+        priority: prio,
+        capacityPerSec: e.capacityPerSec || getEdgeCapacity(e.level ?? 1, hasBulk),
+      };
+    });
 
   const nextId = typeof s.nextId === 'number' ? s.nextId : 100;
 
@@ -1055,32 +1065,151 @@ export function stepSimulation(prev: SimState, dtSec: number): SimState {
     }
   }
 
-  // 3. Edges by Priority (skip edges connected to currently moving nodes)
-  const sortedEdges = [...state.edges].sort((a, b) => (b.priority ?? 2) - (a.priority ?? 2));
-  for (const edge of sortedEdges) {
-    const from = nodeMap.get(edge.fromId);
-    const to = nodeMap.get(edge.toId);
-    if (!from || !to) continue;
-    if (from.moving || to.moving) {
-      edge.currentFlowPerSec = 0;
-      edge.congested = false;
-      continue;
+  // 3. Edges by Priority with Proportional Water-Filling Distribution!
+  // Within each priority tier (3 -> 2 -> 1), outgoing routes from the same (source, resource)
+  // split available inventory proportionally to each active destination's demand rate
+  // (so e.g. Wafer Storage feeds both Chip Fab and Wafer Trading Desk simultaneously!).
+  const getEdgeDemandWeight = (edge: Edge, to: NodeInstance): number => {
+    const bp = BLUEPRINTS[to.blueprintId];
+    if (!bp || !to.rules.enabled) return 0;
+    if (bp.kind === 'PROCESSOR' && bp.recipe) {
+      const reqQty = bp.recipe.inputs[edge.resource] ?? 1;
+      const oc = Math.max(1, Math.min(2, to.rules.overclock ?? 1));
+      const speedMult = (1 + (to.level - 1) * 0.45) * oc * wingSpeed;
+      const effectiveCycle = bp.recipe.cycleSeconds / speedMult;
+      return Math.max(0.05, reqQty / Math.max(0.1, effectiveCycle));
+    }
+    if (bp.kind === 'SELLER') {
+      const rate = (bp.baseRate ?? 1.2) * (1 + (to.level - 1) * 0.45) * wingSpeed;
+      return Math.max(0.05, rate);
+    }
+    // WAREHOUSE / AI_HUB fill proportionally to their courier link capacity
+    return Math.max(0.1, edge.capacityPerSec);
+  };
+
+  // Auto-upgrade live in-memory sessions from v6 -> v7 (normalizing old Craft=3/Seller=1 auto-priorities!)
+  if ((state.version ?? 0) < SIM_VERSION) {
+    state.version = SIM_VERSION;
+    for (const e of state.edges) {
+      const toNode = nodeMap.get(e.toId);
+      const toKind = toNode ? BLUEPRINTS[toNode.blueprintId]?.kind : null;
+      if (toKind === 'PROCESSOR' || toKind === 'SELLER') {
+        e.priority = 2;
+      }
+    }
+  }
+
+  // Smooth decay for per-edge throughput display (prevents 0/1 flicker between discrete craft completions)
+  for (const edge of state.edges) {
+    edge.currentFlowPerSec = edge.currentFlowPerSec * 0.72;
+    if (edge.currentFlowPerSec < 0.005) edge.currentFlowPerSec = 0;
+    edge.congested = false;
+  }
+
+  for (const prio of [3, 2, 1] as const) {
+    // Group active edges in this priority tier by (fromId|resource)
+    const groups = new Map<string, Edge[]>();
+    for (const edge of state.edges) {
+      if ((edge.priority ?? 2) !== prio) continue;
+      const from = nodeMap.get(edge.fromId);
+      const to = nodeMap.get(edge.toId);
+      if (!from || !to || from.moving || to.moving) continue;
+      const key = `${edge.fromId}|${edge.resource}`;
+      const list = groups.get(key);
+      if (list) list.push(edge);
+      else groups.set(key, [edge]);
     }
 
-    const avail = from.inventory[edge.resource] ?? 0;
-    const toCap = getNodeStorageCap(to);
-    const toCurrent = to.inventory[edge.resource] ?? 0;
-    const space = Math.max(0, toCap - toCurrent);
-    const maxTransfer = edge.capacityPerSec * dtSec;
+    for (const edgesInGroup of groups.values()) {
+      const sample = edgesInGroup[0];
+      const from = nodeMap.get(sample.fromId);
+      if (!from) continue;
 
-    const moved = Math.min(avail, space, maxTransfer);
-    if (moved > 0.0001) {
-      from.inventory[edge.resource] = avail - moved;
-      to.inventory[edge.resource] = toCurrent + moved;
+      let remaining = from.inventory[sample.resource] ?? 0;
+      if (remaining <= 0.0001) continue;
+
+      const startAvail = remaining;
+
+      interface EdgeAlloc {
+        edge: Edge;
+        to: NodeInstance;
+        weight: number;
+        maxByCap: number;
+        maxBySpace: number;
+        cap: number;
+        allocated: number;
+      }
+
+      const allocs: EdgeAlloc[] = [];
+      for (const edge of edgesInGroup) {
+        const to = nodeMap.get(edge.toId);
+        if (!to) continue;
+        const weight = getEdgeDemandWeight(edge, to);
+        if (weight <= 0) continue;
+        const toCap = getNodeStorageCap(to);
+        const toCur = to.inventory[edge.resource] ?? 0;
+        const maxBySpace = Math.max(0, toCap - toCur);
+        const maxByCap = edge.capacityPerSec * dtSec;
+        const cap = Math.min(maxBySpace, maxByCap);
+        if (cap <= 0.0001) continue;
+        allocs.push({
+          edge,
+          to,
+          weight,
+          maxByCap,
+          maxBySpace,
+          cap,
+          allocated: 0,
+        });
+      }
+
+      if (allocs.length === 0) continue;
+
+      // Iterative proportional water-filling: if one destination hits its buffer or courier cap,
+      // redistribute the unused share proportionally among the remaining uncapped destinations!
+      let active = allocs;
+      for (let iter = 0; iter < 6 && remaining > 0.0001 && active.length > 0; iter++) {
+        const totalWeight = active.reduce((sum, a) => sum + a.weight, 0);
+        if (totalWeight <= 0) break;
+
+        let spent = 0;
+        const stillOpen: EdgeAlloc[] = [];
+        for (const a of active) {
+          const share = (remaining * a.weight) / totalWeight;
+          const headroom = a.cap - a.allocated;
+          if (share >= headroom - 1e-6) {
+            a.allocated += headroom;
+            spent += headroom;
+          } else {
+            a.allocated += share;
+            spent += share;
+            stillOpen.push(a);
+          }
+        }
+        remaining = Math.max(0, remaining - spent);
+        if (stillOpen.length === active.length) break;
+        active = stillOpen;
+      }
+
+      // Apply transfers & update flow / congestion indicators
+      let totalMoved = 0;
+      for (const a of allocs) {
+        if (a.allocated > 0.0001) {
+          a.to.inventory[sample.resource] =
+            (a.to.inventory[sample.resource] ?? 0) + a.allocated;
+          totalMoved += a.allocated;
+        }
+        const instantRate = a.allocated / dtSec;
+        a.edge.currentFlowPerSec = a.edge.currentFlowPerSec + instantRate * 0.28;
+        a.edge.congested =
+          startAvail > a.maxByCap * 1.2 &&
+          a.maxBySpace > a.maxByCap * 0.5 &&
+          a.allocated >= a.maxByCap * 0.98;
+      }
+      if (totalMoved > 0.0001) {
+        from.inventory[sample.resource] = Math.max(0, startAvail - totalMoved);
+      }
     }
-    edge.currentFlowPerSec = moved / dtSec;
-    edge.congested =
-      avail > maxTransfer * 1.2 && space > maxTransfer * 0.5 && moved >= maxTransfer * 0.98;
   }
 
   // 4. AI Hubs first

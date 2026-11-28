@@ -141,8 +141,8 @@ export const Inspector: React.FC<InspectorProps> = ({
               </button>
             ))}
           </div>
-          <div className="rule-hint">
-            HIGH routes get fed first; OVERFLOW carries leftover stock.
+          <div className="rule-hint" style={{ whiteSpace: 'normal' }}>
+            Same-priority routes split stock proportionally by demand. HIGH feeds first; OVERFLOW carries leftover stock.
           </div>
         </div>
 

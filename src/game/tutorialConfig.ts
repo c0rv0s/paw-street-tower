@@ -214,7 +214,7 @@ export const UNLOCK_GUIDES: Record<UnlockGuideId, UnlockGuideDef> = {
     bullets: [
       'Yard: Build Silicon Yard Bay (SIL) — and optional Yard Micro-Reactor ($650) for fixed-cost brownout-proof power.',
       'Craft chain: Wafer Slicer Desk (2 SIL + 1 NRG → WFR) → Microchip Fab Desk (2 WFR + 1 NRG → CHP).',
-      'Sell Wafers early or feed them straight into Microchips (Craft desks auto-get HIGH courier priority!).',
+      'Sell Wafers early or share them with Microchips (same-priority desks split supplies proportionally — click any courier cat to set HIGH or OVERFLOW priority!).',
     ],
     playbookOrder: 6,
   },
