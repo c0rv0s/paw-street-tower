@@ -41,6 +41,8 @@ export interface IsoOffice3DProps {
   selectedSlotId: string | null;
   selectedEdgeId: string | null;
   movingFromNodeId: string | null;
+  tutorialHighlightSlotId?: string | null;
+  tutorialHighlightNodeId?: string | null;
   onSelectSlot: (slotId: string) => void;
   onSelectNode: (nodeId: string) => void;
   onSelectEdge: (edgeId: string) => void;
@@ -104,6 +106,8 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
   selectedSlotId,
   selectedEdgeId,
   movingFromNodeId,
+  tutorialHighlightSlotId,
+  tutorialHighlightNodeId,
   onSelectSlot,
   onSelectNode,
   onSelectEdge,
@@ -1500,6 +1504,11 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
                 ? '🔋'
                 : '🚚';
 
+            const isTutorialTarget =
+              Boolean(tutorialHighlightNodeId) &&
+              node.id === tutorialHighlightNodeId &&
+              !isSel;
+
             return (
               <div
                 key={item.key}
@@ -1509,7 +1518,9 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
                 }}
                 className={`iso-tag node-tag role-${bp?.kind.toLowerCase() ?? 'other'} ${
                   isSel ? 'selected' : ''
-                } ${isMoveTarget ? 'target-valid' : ''}`}
+                } ${isMoveTarget ? 'target-valid' : ''} ${
+                  isTutorialTarget ? 'tutorial-pulse' : ''
+                }`}
                 style={{ borderColor: isMoveTarget ? '#10b981' : bp?.color }}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -1522,6 +1533,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
                 }}
               >
                 <div className="iso-tag-top">
+                  {isTutorialTarget && <span className="tut-tag-star">★</span>}
                   <span className="room-num" style={{ backgroundColor: bp?.color }}>
                     {roleEmoji} {meta?.label}
                   </span>
@@ -1557,6 +1569,10 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
             const isSel = item.slotId === selectedSlotId;
             const isMoveTarget =
               Boolean(movingNode) && (movingZone === 'BOTH' || meta?.zone === movingZone);
+            const isTutorialTarget =
+              Boolean(tutorialHighlightSlotId) &&
+              item.slotId === tutorialHighlightSlotId &&
+              !isSel;
             return (
               <div
                 key={item.key}
@@ -1566,7 +1582,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
                 }}
                 className={`iso-tag empty-tag ${isSel ? 'selected' : ''} ${
                   isMoveTarget ? 'target-valid' : ''
-                }`}
+                } ${isTutorialTarget ? 'tutorial-pulse' : ''}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (movingNode) {
@@ -1577,6 +1593,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
                   }
                 }}
               >
+                {isTutorialTarget && <span className="tut-tag-star">★</span>}
                 <span className="room-num empty">{meta?.label}</span>
                 <span>{isMoveTarget ? '📦 MOVE HERE' : '+ BUILD'}</span>
               </div>

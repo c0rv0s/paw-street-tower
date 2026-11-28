@@ -1,20 +1,25 @@
 import React, { useState } from 'react';
 import { SimState } from '../engine/types';
 import {
+  createNewSaveSlot,
   deleteSaveSlot,
   exportSaveJson,
   importSaveJson,
   listSaveSlots,
-  SAVE_SLOT_IDS,
+  renameSaveSlot,
   SaveSlotId,
   SaveSlotRecord,
   saveToSlot,
+  setActiveSlotId,
 } from '../engine/storage';
 import { simAudio } from '../engine/audio';
 
 interface SaveModalProps {
   state: SimState;
-  onLoadState: (loaded: SimState) => void;
+  activeSlotId: string | null;
+  onActiveSlotChange: (slotId: string | null) => void;
+  onLoadState: (loaded: SimState, slotId: string | null) => void;
+  onStartNewGameInSlot: (slotName: string, skipTutorial: boolean) => void;
   onClose: () => void;
 }
 
@@ -28,42 +33,101 @@ function fmtTime(ts: number): string {
 
 export const SaveModal: React.FC<SaveModalProps> = ({
   state,
+  activeSlotId,
+  onActiveSlotChange,
   onLoadState,
+  onStartNewGameInSlot,
   onClose,
 }) => {
-  const [slots, setSlots] = useState<Record<SaveSlotId, SaveSlotRecord | null>>(() =>
-    listSaveSlots()
-  );
-  const [slotNames, setSlotNames] = useState<Record<SaveSlotId, string>>(() => ({
-    slot_1: slots.slot_1?.name ?? 'Main Foundry',
-    slot_2: slots.slot_2?.name ?? 'Arbitrage Build',
-    slot_3: slots.slot_3?.name ?? 'Sandbox Run',
-  }));
+  const [slots, setSlots] = useState<SaveSlotRecord[]>(() => listSaveSlots());
+  const [nameEdits, setNameEdits] = useState<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const s of listSaveSlots()) map[s.slotId] = s.name;
+    return map;
+  });
+  const [newSaveName, setNewSaveName] = useState(() => `Tower Save #${listSaveSlots().length + 1}`);
+  const [newGameName, setNewGameName] = useState(() => `New Tower #${listSaveSlots().length + 1}`);
+  const [withTutorial, setWithTutorial] = useState(true);
   const [importText, setImportText] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  const refreshSlots = () => setSlots(listSaveSlots());
+  const refreshSlots = () => {
+    const next = listSaveSlots();
+    setSlots(next);
+    setNameEdits((prev) => {
+      const updated = { ...prev };
+      for (const rec of next) {
+        if (updated[rec.slotId] === undefined) updated[rec.slotId] = rec.name;
+      }
+      return updated;
+    });
+    setNewSaveName(`Tower Save #${next.length + 1}`);
+    setNewGameName(`New Tower #${next.length + 1}`);
+  };
 
-  const handleSave = (slotId: SaveSlotId) => {
-    saveToSlot(slotId, slotNames[slotId], state);
+  const activeRec = slots.find((s) => s.slotId === activeSlotId) ?? null;
+
+  const handleSaveToNewSlot = () => {
+    // Keep any previous active slot safely preserved at its last saved moment,
+    // and branch/snapshot current state into a brand-new active slot!
+    const created = createNewSaveSlot(newSaveName, state, true);
+    onActiveSlotChange(created.slotId);
     refreshSlots();
     simAudio.upgrade();
-    setFeedback(`Saved current factory to ${slotNames[slotId] || slotId}.`);
+    setFeedback(`Saved current tower to new slot "${created.name}"!`);
+  };
+
+  const handleStartNewGame = () => {
+    simAudio.contractDone();
+    onStartNewGameInSlot(newGameName.trim() || `New Tower #${slots.length + 1}`, !withTutorial);
+    onClose();
+  };
+
+  const handleOverwriteSlot = (slotId: SaveSlotId) => {
+    const label = nameEdits[slotId] ?? slots.find((s) => s.slotId === slotId)?.name ?? 'Tower Save';
+    const rec = saveToSlot(slotId, label, state);
+    setActiveSlotId(slotId);
+    onActiveSlotChange(slotId);
+    refreshSlots();
+    simAudio.upgrade();
+    setFeedback(`Updated slot "${rec.name}" with current tower.`);
+  };
+
+  const handleCommitRename = (slotId: SaveSlotId) => {
+    const nextName = nameEdits[slotId];
+    if (nextName === undefined) return;
+    const prev = slots.find((s) => s.slotId === slotId);
+    if (!prev || nextName.trim() === prev.name) return;
+    renameSaveSlot(slotId, nextName);
+    refreshSlots();
   };
 
   const handleLoad = (slotId: SaveSlotId) => {
-    const rec = slots[slotId];
+    const rec = slots.find((s) => s.slotId === slotId);
     if (!rec) return;
+    // Flush current active slot before switching away so no progress is lost!
+    if (activeSlotId && activeSlotId !== slotId) {
+      const curRec = slots.find((s) => s.slotId === activeSlotId);
+      if (curRec) {
+        saveToSlot(activeSlotId, nameEdits[activeSlotId] ?? curRec.name, state);
+      }
+    }
+    setActiveSlotId(slotId);
+    onActiveSlotChange(slotId);
     simAudio.click();
-    onLoadState(rec.state);
+    onLoadState(rec.state, slotId);
     onClose();
   };
 
   const handleDelete = (slotId: SaveSlotId) => {
+    const rec = slots.find((s) => s.slotId === slotId);
     deleteSaveSlot(slotId);
+    if (activeSlotId === slotId) {
+      onActiveSlotChange(null);
+    }
     refreshSlots();
     simAudio.click();
-    setFeedback(`Cleared ${slotId}.`);
+    setFeedback(`Deleted save slot "${rec?.name ?? slotId}".`);
   };
 
   const handleCopyExport = async () => {
@@ -84,7 +148,7 @@ export const SaveModal: React.FC<SaveModalProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `margin-save-${Date.now()}.json`;
+    a.download = `paw-street-tower-${Date.now()}.json`;
     a.click();
     URL.revokeObjectURL(url);
     simAudio.click();
@@ -98,81 +162,171 @@ export const SaveModal: React.FC<SaveModalProps> = ({
       setFeedback('Invalid save JSON. Make sure you pasted the full exported string.');
       return;
     }
+    const created = createNewSaveSlot(`Imported Tower #${slots.length + 1}`, loaded, true);
+    onActiveSlotChange(created.slotId);
     simAudio.contractDone();
-    onLoadState(loaded);
+    onLoadState(loaded, created.slotId);
     onClose();
   };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card modal-wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <span>LOCAL STORAGE SAVES // EXPORT & IMPORT</span>
+          <span>💾 SAVE SLOTS // NEW GAMES, SNAPSHOTS &amp; BACKUPS</span>
           <button className="btn-xs" onClick={onClose}>
             ✕
           </button>
         </div>
 
-        <p className="muted" style={{ margin: '0 0 10px 0' }}>
-          Your current session autosaves every 5 seconds and on tab close. Use slots below to snapshot different factory layouts.
-        </p>
+        <div className="save-status-bar">
+          <span>
+            {activeRec ? (
+              <>
+                Current Slot: <strong className="pos">{activeRec.name}</strong> (autosaves every 5s)
+              </>
+            ) : (
+              <>
+                Current Session: <strong>Quick Autosave</strong> (not linked to a named slot yet)
+              </>
+            )}
+          </span>
+          <span className="muted">{slots.length} saved slot{slots.length === 1 ? '' : 's'}</span>
+        </div>
 
         {feedback && <div className="modal-feedback">{feedback}</div>}
 
-        <div className="slot-list">
-          {SAVE_SLOT_IDS.map((slotId, idx) => {
-            const rec = slots[slotId];
-            return (
-              <div key={slotId} className="slot-row">
-                <div className="slot-top">
-                  <input
-                    className="slot-input"
-                    value={slotNames[slotId]}
-                    onChange={(e) =>
-                      setSlotNames((prev) => ({ ...prev, [slotId]: e.target.value }))
-                    }
-                    placeholder={`Slot ${idx + 1} Name`}
-                  />
-                  <div className="slot-btns">
-                    <button className="btn-primary btn-xs" onClick={() => handleSave(slotId)}>
-                      {rec ? 'OVERWRITE' : 'SAVE'}
-                    </button>
-                    <button
-                      className="btn-secondary btn-xs"
-                      disabled={!rec}
-                      onClick={() => handleLoad(slotId)}
-                    >
-                      LOAD
-                    </button>
-                    {rec && (
+        {/* TWO PRIMARY ACTIONS: SAVE TO NEW SLOT + START NEW GAME IN NEW SLOT */}
+        <div className="save-quick-grid">
+          <div className="save-action-box">
+            <div className="sub-title">💾 SAVE CURRENT GAME TO NEW SLOT</div>
+            <div className="u-desc">
+              Snapshot your current tower into a brand-new slot at any time without overwriting old saves.
+            </div>
+            <div className="save-inline-row">
+              <input
+                className="slot-input"
+                value={newSaveName}
+                onChange={(e) => setNewSaveName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSaveToNewSlot();
+                }}
+                placeholder="New slot name..."
+              />
+              <button className="btn-primary btn-xs" onClick={handleSaveToNewSlot}>
+                + SAVE NEW SLOT
+              </button>
+            </div>
+          </div>
+
+          <div className="save-action-box fresh">
+            <div className="sub-title">✨ START NEW GAME IN NEW SLOT</div>
+            <div className="u-desc">
+              Creates a fresh tower in a new slot (your current run stays safely preserved!).
+            </div>
+            <div className="save-inline-row">
+              <input
+                className="slot-input"
+                value={newGameName}
+                onChange={(e) => setNewGameName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleStartNewGame();
+                }}
+                placeholder="New game slot name..."
+              />
+              <button className="btn-secondary btn-xs" onClick={handleStartNewGame}>
+                ✨ NEW GAME
+              </button>
+            </div>
+            <label className="rule-toggle" style={{ marginTop: 4, fontSize: 10 }}>
+              <input
+                type="checkbox"
+                checked={withTutorial}
+                onChange={(e) => setWithTutorial(e.target.checked)}
+              />
+              <span>Start empty with Guided Setup Tutorial (uncheck for pre-built starter)</span>
+            </label>
+          </div>
+        </div>
+
+        {/* DYNAMIC LIST OF ALL SAVED SLOTS */}
+        <div className="sub-title" style={{ marginBottom: 6 }}>
+          YOUR SAVE SLOTS
+        </div>
+        {slots.length === 0 ? (
+          <div className="slot-empty-state">
+            No saved slots yet! Use <b>+ SAVE NEW SLOT</b> above to snapshot your tower, or{' '}
+            <b>✨ NEW GAME</b> to start another run.
+          </div>
+        ) : (
+          <div className="slot-list">
+            {slots.map((rec) => {
+              const isActive = rec.slotId === activeSlotId;
+              return (
+                <div key={rec.slotId} className={`slot-row ${isActive ? 'active-slot' : ''}`}>
+                  <div className="slot-top">
+                    {isActive && <span className="slot-active-pill">ACTIVE</span>}
+                    <input
+                      className="slot-input"
+                      value={nameEdits[rec.slotId] ?? rec.name}
+                      onChange={(e) =>
+                        setNameEdits((prev) => ({ ...prev, [rec.slotId]: e.target.value }))
+                      }
+                      onBlur={() => handleCommitRename(rec.slotId)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleCommitRename(rec.slotId);
+                      }}
+                      placeholder="Slot Name"
+                    />
+                    <div className="slot-btns">
+                      <button
+                        className="btn-primary btn-xs"
+                        onClick={() => handleOverwriteSlot(rec.slotId)}
+                        title="Overwrite this slot with your current game"
+                      >
+                        SAVE
+                      </button>
+                      <button
+                        className="btn-secondary btn-xs"
+                        disabled={isActive}
+                        onClick={() => handleLoad(rec.slotId)}
+                        title={isActive ? 'Currently loaded' : 'Switch to this saved game'}
+                      >
+                        {isActive ? 'LOADED' : 'LOAD'}
+                      </button>
                       <button
                         className="btn-danger btn-xs"
-                        onClick={() => handleDelete(slotId)}
+                        onClick={() => handleDelete(rec.slotId)}
                       >
                         DEL
                       </button>
-                    )}
+                    </div>
                   </div>
-                </div>
-                {rec ? (
                   <div className="slot-meta">
                     <span>
-                      Cash: <b>${rec.summary.cash}</b>
+                      Cash: <b>${rec.summary.cash.toLocaleString()}</b>
                     </span>
                     <span className={rec.summary.netCashPerSec >= 0 ? 'pos' : 'neg'}>
-                      {rec.summary.netCashPerSec >= 0 ? '+' : ''}${rec.summary.netCashPerSec}/s
+                      {rec.summary.netCashPerSec >= 0 ? '+' : '-'}$
+                      {Math.abs(rec.summary.netCashPerSec)}/s
                     </span>
-                    <span>Nodes: {rec.summary.nodeCount}</span>
-                    <span>Contracts: {rec.summary.contractsCompleted}</span>
-                    <span className="muted">{fmtTime(rec.savedAt)}</span>
+                    <span>Stations: {rec.summary.nodeCount}</span>
+                    {rec.summary.floorsUnlocked !== undefined && (
+                      <span>Floors: {rec.summary.floorsUnlocked}F</span>
+                    )}
+                    {rec.summary.techCount !== undefined && (
+                      <span>Tech: {rec.summary.techCount}/5</span>
+                    )}
+                    <span>Orders: {rec.summary.contractsCompleted}</span>
+                    <span className="muted" style={{ marginLeft: 'auto' }}>
+                      {fmtTime(rec.savedAt)}
+                    </span>
                   </div>
-                ) : (
-                  <div className="slot-meta muted">Empty slot</div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className="export-section">
           <div className="sub-title">BACKUP / SHARE JSON</div>
@@ -186,8 +340,8 @@ export const SaveModal: React.FC<SaveModalProps> = ({
           </div>
           <textarea
             className="import-box"
-            rows={3}
-            placeholder="Paste exported JSON save here to import..."
+            rows={2}
+            placeholder="Paste exported JSON save here to import into a new slot..."
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
           />
@@ -196,7 +350,7 @@ export const SaveModal: React.FC<SaveModalProps> = ({
             disabled={!importText.trim()}
             onClick={handleImport}
           >
-            IMPORT SAVE JSON
+            IMPORT INTO NEW SLOT
           </button>
         </div>
       </div>

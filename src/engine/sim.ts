@@ -10,6 +10,9 @@ import {
   StationZone,
   TechStageDef,
   TechStageId,
+  TutorialState,
+  TutorialStepId,
+  UnlockGuideId,
   UpgradeId,
 } from './types';
 import { applyMarketTradeImpact, createInitialMarket, stepMarket } from './market';
@@ -22,9 +25,21 @@ import {
   TECH_STAGES,
   UPGRADES,
 } from '../game/marginConfig';
+import { TUTORIAL_STEP_ORDER, TUTORIAL_STEPS } from '../game/tutorialConfig';
 import { simAudio } from './audio';
 
-export const SIM_VERSION = 5;
+export const SIM_VERSION = 6;
+
+export function createTutorialState(enabled: boolean): TutorialState {
+  return {
+    active: enabled,
+    step: enabled ? 'BUILD_ORE' : 'COMPLETE',
+    dismissed: false,
+    showUnlockGuides: true,
+    seenGuides: [],
+    pendingGuides: [],
+  };
+}
 
 export function hasTech(state: SimState, techId?: TechStageId): boolean {
   if (!techId) return true;
@@ -673,6 +688,42 @@ export function migrateSimState(raw: unknown): SimState | null {
   for (let i = 0; i <= highestIdx; i++) techSet.add(orderedIds[i]);
   const unlockedTechs = Array.from(techSet);
 
+  // Migrate or initialize tutorial & contextual unlock guide state
+  let migratedTutorial: TutorialState;
+  if (s.tutorial && typeof s.tutorial === 'object') {
+    migratedTutorial = {
+      active: Boolean(s.tutorial.active),
+      step: (s.tutorial.step ?? 'COMPLETE') as TutorialStepId,
+      dismissed: Boolean(s.tutorial.dismissed),
+      showUnlockGuides: s.tutorial.showUnlockGuides ?? true,
+      seenGuides: Array.isArray(s.tutorial.seenGuides) ? s.tutorial.seenGuides : [],
+      pendingGuides: Array.isArray(s.tutorial.pendingGuides) ? s.tutorial.pendingGuides : [],
+    };
+  } else if (migratedNodes.length > 0 || (s.simTimeSec ?? 0) > 10) {
+    // Existing player save: skip setup tutorial & mark already-unlocked guides as seen
+    const seen: UnlockGuideId[] = [];
+    if (unlockedTechs.includes('TECH_SILICON')) {
+      seen.push('GUIDE_FIRST_RESEARCH', 'GUIDE_TECH_SILICON');
+    }
+    if (unlockedTechs.includes('TECH_POLYMER')) seen.push('GUIDE_TECH_POLYMER');
+    if (unlockedTechs.includes('TECH_COMPUTERS')) seen.push('GUIDE_TECH_COMPUTERS');
+    if (unlockedTechs.includes('TECH_QUANT_AI')) seen.push('GUIDE_TECH_QUANT_AI');
+    if (unlockedTechs.includes('TECH_DATACENTER')) seen.push('GUIDE_TECH_DATACENTER');
+    if (floorsUnlocked >= 2) seen.push('GUIDE_FLOOR_EXPANSION');
+    if (yardExpansions >= 2) seen.push('GUIDE_YARD_EXPANSION');
+    if (migratedNodes.some((n) => n.blueprintId === 'WAREHOUSE')) seen.push('GUIDE_WAREHOUSE');
+    migratedTutorial = {
+      active: false,
+      step: 'COMPLETE',
+      dismissed: false,
+      showUnlockGuides: true,
+      seenGuides: seen,
+      pendingGuides: [],
+    };
+  } else {
+    migratedTutorial = createTutorialState(true);
+  }
+
   const migrated: SimState = {
     version: SIM_VERSION,
     tick: s.tick ?? 0,
@@ -717,133 +768,144 @@ export function migrateSimState(raw: unknown): SimState | null {
       nodesBuilt: s.stats?.nodesBuilt ?? migratedNodes.length,
     },
     logs: Array.isArray(s.logs) ? s.logs : [],
+    tutorial: migratedTutorial,
     nextId: nextId + 1,
   };
 
   return syncAutoRoutes(migrated);
 }
 
-export function createInitialState(): SimState {
+export function createInitialState(options?: { skipTutorial?: boolean }): SimState {
   const market = createInitialMarket(RESOURCES);
+  const skipTutorial = Boolean(options?.skipTutorial);
 
-  const nOre: NodeInstance = {
-    id: 'N1',
-    blueprintId: 'IMP_ORE',
-    label: 'Ore Loading Dock',
-    slotId: 'Y1',
-    floor: 0,
-    x: 0,
-    y: 0,
-    level: 1,
-    inventory: { ORE: 6 },
-    progress: 0,
-    rules: defaultRules(),
-    status: 'OPTIMAL',
-    statusDetail: 'Importing',
-    utilization: 1,
-    netCashPerSec: 0,
-    lastFlowRate: 0,
-  };
+  let nodes: NodeInstance[] = [];
+  let edges: Edge[] = [];
+  let startCash = 960;
 
-  const nEnergy: NodeInstance = {
-    id: 'N2',
-    blueprintId: 'IMP_ENERGY',
-    label: 'Grid Power Sub',
-    slotId: 'Y2',
-    floor: 0,
-    x: 0,
-    y: 1,
-    level: 1,
-    inventory: { ENERGY: 6 },
-    progress: 0,
-    rules: defaultRules(),
-    status: 'OPTIMAL',
-    statusDetail: 'Importing',
-    utilization: 1,
-    netCashPerSec: 0,
-    lastFlowRate: 0,
-  };
-
-  const nSmelter: NodeInstance = {
-    id: 'N3',
-    blueprintId: 'PROC_SMELTER',
-    label: 'Alloy Forge Suite',
-    slotId: 'F1_R1',
-    floor: 1,
-    x: 1,
-    y: 0,
-    level: 1,
-    inventory: { ORE: 4, ENERGY: 2, ALLOY: 1 },
-    progress: 0,
-    rules: defaultRules(),
-    status: 'OPTIMAL',
-    statusDetail: 'Crafting',
-    utilization: 1,
-    netCashPerSec: 0,
-    lastFlowRate: 0,
-  };
-
-  const nSeller: NodeInstance = {
-    id: 'N4',
-    blueprintId: 'SELL_ALLOY',
-    label: 'Alloy Sales Suite',
-    slotId: 'F1_R2',
-    floor: 1,
-    x: 2,
-    y: 0,
-    level: 1,
-    inventory: { ALLOY: 1 },
-    progress: 0,
-    rules: defaultRules(),
-    status: 'OPTIMAL',
-    statusDetail: 'Selling',
-    utilization: 1,
-    netCashPerSec: 0,
-    lastFlowRate: 0,
-  };
-
-  const edges: Edge[] = [
-    {
-      id: 'E1',
-      fromId: 'N1',
-      toId: 'N3',
-      resource: 'ORE',
-      capacityPerSec: getEdgeCapacity(1),
+  if (skipTutorial) {
+    // Quick-Start mode: classic pre-built Alloy starter pipeline
+    startCash = 520;
+    const nOre: NodeInstance = {
+      id: 'N1',
+      blueprintId: 'IMP_ORE',
+      label: 'Ore Loading Dock',
+      slotId: 'Y1',
+      floor: 0,
+      x: 0,
+      y: 0,
       level: 1,
-      priority: 2,
-      currentFlowPerSec: 0,
-      congested: false,
-    },
-    {
-      id: 'E2',
-      fromId: 'N2',
-      toId: 'N3',
-      resource: 'ENERGY',
-      capacityPerSec: getEdgeCapacity(1),
+      inventory: { ORE: 6 },
+      progress: 0,
+      rules: defaultRules(),
+      status: 'OPTIMAL',
+      statusDetail: 'Importing',
+      utilization: 1,
+      netCashPerSec: 0,
+      lastFlowRate: 0,
+    };
+
+    const nEnergy: NodeInstance = {
+      id: 'N2',
+      blueprintId: 'IMP_ENERGY',
+      label: 'Grid Power Sub',
+      slotId: 'Y2',
+      floor: 0,
+      x: 0,
+      y: 1,
       level: 1,
-      priority: 2,
-      currentFlowPerSec: 0,
-      congested: false,
-    },
-    {
-      id: 'E3',
-      fromId: 'N3',
-      toId: 'N4',
-      resource: 'ALLOY',
-      capacityPerSec: getEdgeCapacity(1),
+      inventory: { ENERGY: 6 },
+      progress: 0,
+      rules: defaultRules(),
+      status: 'OPTIMAL',
+      statusDetail: 'Importing',
+      utilization: 1,
+      netCashPerSec: 0,
+      lastFlowRate: 0,
+    };
+
+    const nSmelter: NodeInstance = {
+      id: 'N3',
+      blueprintId: 'PROC_SMELTER',
+      label: 'Alloy Forge Suite',
+      slotId: 'F1_R1',
+      floor: 1,
+      x: 1,
+      y: 0,
       level: 1,
-      priority: 2,
-      currentFlowPerSec: 0,
-      congested: false,
-    },
-  ];
+      inventory: { ORE: 4, ENERGY: 2, ALLOY: 1 },
+      progress: 0,
+      rules: defaultRules(),
+      status: 'OPTIMAL',
+      statusDetail: 'Crafting',
+      utilization: 1,
+      netCashPerSec: 0,
+      lastFlowRate: 0,
+    };
+
+    const nSeller: NodeInstance = {
+      id: 'N4',
+      blueprintId: 'SELL_ALLOY',
+      label: 'Alloy Sales Suite',
+      slotId: 'F1_R2',
+      floor: 1,
+      x: 2,
+      y: 0,
+      level: 1,
+      inventory: { ALLOY: 1 },
+      progress: 0,
+      rules: defaultRules(),
+      status: 'OPTIMAL',
+      statusDetail: 'Selling',
+      utilization: 1,
+      netCashPerSec: 0,
+      lastFlowRate: 0,
+    };
+
+    nodes = [nOre, nEnergy, nSmelter, nSeller];
+    edges = [
+      {
+        id: 'E1',
+        fromId: 'N1',
+        toId: 'N3',
+        resource: 'ORE',
+        capacityPerSec: getEdgeCapacity(1),
+        level: 1,
+        priority: 2,
+        currentFlowPerSec: 0,
+        congested: false,
+      },
+      {
+        id: 'E2',
+        fromId: 'N2',
+        toId: 'N3',
+        resource: 'ENERGY',
+        capacityPerSec: getEdgeCapacity(1),
+        level: 1,
+        priority: 2,
+        currentFlowPerSec: 0,
+        congested: false,
+      },
+      {
+        id: 'E3',
+        fromId: 'N3',
+        toId: 'N4',
+        resource: 'ALLOY',
+        capacityPerSec: getEdgeCapacity(1),
+        level: 1,
+        priority: 2,
+        currentFlowPerSec: 0,
+        congested: false,
+      },
+    ];
+  }
 
   const state: SimState = {
     version: SIM_VERSION,
     tick: 0,
     simTimeSec: 0,
     speed: 1,
-    cash: 520,
+    cash: startCash,
     debt: 0,
     netCashPerSec: 0,
     activeAiTier: 0,
@@ -851,37 +913,52 @@ export function createInitialState(): SimState {
     yardExpansions: 1,
     unlockedSlots: ['Y1', 'Y2', 'Y3', 'F1_R1', 'F1_R2', 'F1_R3'],
     unlockedTechs: [],
-    nodes: [nOre, nEnergy, nSmelter, nSeller],
+    nodes,
     edges,
     market,
     activeShock: null,
     upcomingShock: rollShock(19, []),
-    nextShockInSec: 22,
+    nextShockInSec: skipTutorial ? 22 : 68,
     contracts: [],
     nextContractInSec: 12,
     upgrades: [],
     completedMilestones: [],
-    telemetry: [{ timeSec: 0, cash: 520, netPerSec: 0 }],
+    telemetry: [{ timeSec: 0, cash: startCash, netPerSec: 0 }],
     stats: {
       sessionStartMs: Date.now(),
       elapsedSimSec: 0,
       peakCashPerSec: 0,
-      peakCash: 520,
+      peakCash: startCash,
       contractsCompleted: 0,
       contractsFailed: 0,
       totalRevenue: 0,
       totalExpenses: 0,
-      nodesBuilt: 4,
+      nodesBuilt: nodes.length,
     },
     logs: [],
+    tutorial: createTutorialState(!skipTutorial),
     nextId: 25,
   };
 
-  state.contracts.push(spawnContract(state));
-  state.contracts.push(spawnContract(state));
+  const c1 = spawnContract(state);
+  const c2 = spawnContract(state);
+  if (!skipTutorial) {
+    // Give generous starter deadlines so contracts are fresh & ready when player finishes building!
+    c1.requiredQty = 14;
+    c1.remainingSec = 140;
+    c1.totalSec = 140;
+    c1.bonusCash = Math.round(14 * RESOURCES.ALLOY.basePrice * 0.4);
+    c2.requiredQty = 18;
+    c2.remainingSec = 155;
+    c2.totalSec = 155;
+    c2.bonusCash = Math.round(18 * RESOURCES.ALLOY.basePrice * 0.4);
+  }
+  state.contracts.push(c1, c2);
   addLog(
     state,
-    'PAW STREET TOWER OPEN! Click Room 103 or Lot 03 to build, or upgrade rooms to hire more cats!',
+    skipTutorial
+      ? 'PAW STREET TOWER OPEN! Click Room 103 or Lot 03 to build, or upgrade rooms to hire more cats!'
+      : 'WELCOME TO PAW STREET TOWER! Follow Coach Whiskers to build your starter Alloy pipeline!',
     'info'
   );
 
@@ -913,6 +990,11 @@ export function stepSimulation(prev: SimState, dtSec: number): SimState {
     telemetry: [...prev.telemetry],
     stats: { ...prev.stats, elapsedSimSec: prev.stats.elapsedSimSec + dtSec },
     logs: [...prev.logs],
+    tutorial: {
+      ...prev.tutorial,
+      seenGuides: [...(prev.tutorial?.seenGuides ?? [])],
+      pendingGuides: [...(prev.tutorial?.pendingGuides ?? [])],
+    },
   };
 
   const nodeMap = new Map<string, NodeInstance>();
@@ -1352,7 +1434,8 @@ export function stepSimulation(prev: SimState, dtSec: number): SimState {
     }
   }
 
-  return anyMoveFinished ? syncAutoRoutes(state) : state;
+  const stepped = anyMoveFinished ? syncAutoRoutes(state) : state;
+  return stepped.tick % 5 === 0 ? evaluateTutorialProgress(stepped) : stepped;
 }
 
 // --- Building & Station Mutation Helpers ---
@@ -1368,7 +1451,7 @@ export function unlockBuildingSlot(state: SimState, slotId: string): SimState {
     return state;
   }
   simAudio.contractDone();
-  return {
+  return evaluateTutorialProgress({
     ...state,
     cash: state.cash - cost,
     unlockedSlots: [...state.unlockedSlots, slotId],
@@ -1386,7 +1469,7 @@ export function unlockBuildingSlot(state: SimState, slotId: string): SimState {
       ...state.logs,
     ].slice(0, 36),
     nextId: state.nextId + 1,
-  };
+  });
 }
 
 export function buyYardExpansion(state: SimState): SimState {
@@ -1396,7 +1479,7 @@ export function buyYardExpansion(state: SimState): SimState {
     return state;
   }
   simAudio.contractDone();
-  return {
+  return evaluateTutorialProgress({
     ...state,
     cash: state.cash - YARD_EXPANSION_COST,
     yardExpansions: 2,
@@ -1415,7 +1498,7 @@ export function buyYardExpansion(state: SimState): SimState {
       ...state.logs,
     ].slice(0, 36),
     nextId: state.nextId + 1,
-  };
+  });
 }
 
 export function buyNewFloor(state: SimState): SimState {
@@ -1429,7 +1512,7 @@ export function buyNewFloor(state: SimState): SimState {
   const firstRoom = `F${nextFloor}_R1`;
   const secondRoom = `F${nextFloor}_R2`;
   simAudio.contractDone();
-  return {
+  return evaluateTutorialProgress({
     ...state,
     cash: state.cash - cost,
     floorsUnlocked: nextFloor,
@@ -1448,7 +1531,7 @@ export function buyNewFloor(state: SimState): SimState {
       ...state.logs,
     ].slice(0, 36),
     nextId: state.nextId + 1,
-  };
+  });
 }
 
 export function buildNodeInSlot(
@@ -1496,17 +1579,19 @@ export function buildNodeInSlot(
     lastFlowRate: 0,
   };
   simAudio.place();
-  return syncAutoRoutes({
-    ...state,
-    cash: state.cash - bp.buildCost,
-    nextId: state.nextId + 1,
-    nodes: [...state.nodes, newNode],
-    stats: {
-      ...state.stats,
-      nodesBuilt: state.stats.nodesBuilt + 1,
-      totalExpenses: state.stats.totalExpenses + bp.buildCost,
-    },
-  });
+  return evaluateTutorialProgress(
+    syncAutoRoutes({
+      ...state,
+      cash: state.cash - bp.buildCost,
+      nextId: state.nextId + 1,
+      nodes: [...state.nodes, newNode],
+      stats: {
+        ...state.stats,
+        nodesBuilt: state.stats.nodesBuilt + 1,
+        totalExpenses: state.stats.totalExpenses + bp.buildCost,
+      },
+    })
+  );
 }
 
 export function setWarehouseResource(
@@ -1659,7 +1744,7 @@ export function upgradeNode(state: SimState, nodeId: string): SimState {
     return state;
   }
   simAudio.upgrade();
-  return {
+  return evaluateTutorialProgress({
     ...state,
     cash: state.cash - cost,
     nodes: state.nodes.map((n) => (n.id === nodeId ? { ...n, level: n.level + 1 } : n)),
@@ -1667,7 +1752,7 @@ export function upgradeNode(state: SimState, nodeId: string): SimState {
       ...state.stats,
       totalExpenses: state.stats.totalExpenses + cost,
     },
-  };
+  });
 }
 
 export function deleteNode(state: SimState, nodeId: string): SimState {
@@ -1731,22 +1816,22 @@ export function updateNodeRules(
   nodeId: string,
   patch: Partial<AutomationRules>
 ): SimState {
-  return {
+  return evaluateTutorialProgress({
     ...state,
     nodes: state.nodes.map((n) =>
       n.id === nodeId ? { ...n, rules: { ...n.rules, ...patch } } : n
     ),
-  };
+  });
 }
 
 export function acceptContract(state: SimState, contractId: string): SimState {
   simAudio.click();
-  return {
+  return evaluateTutorialProgress({
     ...state,
     contracts: state.contracts.map((c) =>
       c.id === contractId ? { ...c, accepted: true } : c
     ),
-  };
+  });
 }
 
 export function unlockTechStage(state: SimState, techId: TechStageId): SimState {
@@ -1762,7 +1847,7 @@ export function unlockTechStage(state: SimState, techId: TechStageId): SimState 
   }
   simAudio.contractDone();
   const nextTechs = [...state.unlockedTechs, techId];
-  return {
+  return evaluateTutorialProgress({
     ...state,
     cash: state.cash - def.cost,
     unlockedTechs: nextTechs,
@@ -1780,7 +1865,7 @@ export function unlockTechStage(state: SimState, techId: TechStageId): SimState 
       ...state.logs,
     ].slice(0, 36),
     nextId: state.nextId + 1,
-  };
+  });
 }
 
 export function buyUpgrade(state: SimState, upgradeId: UpgradeId): SimState {
@@ -1850,5 +1935,271 @@ export function repayDebt(state: SimState): SimState {
     ...state,
     cash: state.cash - pay,
     debt: state.debt - pay,
+  };
+}
+
+// --- Interactive Tutorial & Contextual Unlock Coach ---
+
+export function evaluateTutorialProgress(state: SimState, playSound = true): SimState {
+  const tut = state.tutorial ?? createTutorialState(false);
+  let active = tut.active;
+  let step: TutorialStepId = tut.step;
+  const dismissed = tut.dismissed;
+  const showUnlockGuides = tut.showUnlockGuides ?? true;
+  const seenGuides = [...(tut.seenGuides ?? [])];
+  const pendingGuides = [...(tut.pendingGuides ?? [])];
+  let changed = false;
+  let completedNow = false;
+  let stepAdvanced = false;
+  let nextContracts = state.contracts;
+  let nextId = state.nextId;
+
+  // 1) Advance onboarding steps reactively as the player completes them
+  if (active && !dismissed && step !== 'COMPLETE') {
+    for (let guard = 0; guard < TUTORIAL_STEPS.length; guard++) {
+      const def = TUTORIAL_STEPS.find((d) => d.id === step);
+      if (!def) break;
+      const done = def.isComplete(state);
+      if (!done) break;
+
+      const idx = TUTORIAL_STEP_ORDER.indexOf(step);
+      const nextStep = TUTORIAL_STEP_ORDER[idx + 1] ?? 'COMPLETE';
+
+      // For slider steps (Max Buy / Min Sell), let the player play with the slider and click Next,
+      // UNLESS they already completed a subsequent step on their own!
+      if (def.confirmToAdvance && nextStep !== 'COMPLETE') {
+        const nextDef = TUTORIAL_STEPS.find((d) => d.id === nextStep);
+        if (!nextDef || !nextDef.isComplete(state)) {
+          break;
+        }
+      }
+
+      step = nextStep;
+      changed = true;
+      stepAdvanced = true;
+      if (step === 'COMPLETE') {
+        active = false;
+        completedNow = true;
+        break;
+      }
+    }
+
+    // Guarantee a fresh Alloy contract is on the board when on ACCEPT_CONTRACT
+    if (step === 'ACCEPT_CONTRACT') {
+      const hasOpenAlloy = nextContracts.some(
+        (c) => !c.accepted && c.resource === 'ALLOY' && c.remainingSec > 25
+      );
+      if (!hasOpenAlloy) {
+        const fresh = spawnContract({ ...state, nextId });
+        fresh.resource = 'ALLOY';
+        fresh.requiredQty = 14;
+        fresh.pricePerUnit = Number((RESOURCES.ALLOY.basePrice * 1.28).toFixed(2));
+        fresh.bonusCash = Math.round(14 * RESOURCES.ALLOY.basePrice * 0.4);
+        fresh.penaltyCash = Math.round(14 * RESOURCES.ALLOY.basePrice * 0.2);
+        fresh.remainingSec = 130;
+        fresh.totalSec = 130;
+        nextContracts = [fresh, ...nextContracts].slice(0, 4);
+        nextId += 1;
+        changed = true;
+      }
+    }
+  }
+
+  // 2) Queue contextual guides whenever new features / tech stages unlock!
+  if (showUnlockGuides) {
+    const queueGuide = (id: UnlockGuideId) => {
+      if (!seenGuides.includes(id) && !pendingGuides.includes(id)) {
+        pendingGuides.push(id);
+        changed = true;
+      }
+    };
+
+    const onboardingFinished = !active || dismissed || step === 'COMPLETE';
+
+    // Tech stage unlock guides (fire immediately upon researching each stage!)
+    if (hasTech(state, 'TECH_SILICON')) {
+      if (!seenGuides.includes('GUIDE_FIRST_RESEARCH')) {
+        seenGuides.push('GUIDE_FIRST_RESEARCH');
+        const idx = pendingGuides.indexOf('GUIDE_FIRST_RESEARCH');
+        if (idx >= 0) pendingGuides.splice(idx, 1);
+        changed = true;
+      }
+      queueGuide('GUIDE_TECH_SILICON');
+    }
+    if (hasTech(state, 'TECH_POLYMER')) queueGuide('GUIDE_TECH_POLYMER');
+    if (hasTech(state, 'TECH_COMPUTERS')) queueGuide('GUIDE_TECH_COMPUTERS');
+    if (hasTech(state, 'TECH_QUANT_AI')) queueGuide('GUIDE_TECH_QUANT_AI');
+    if (hasTech(state, 'TECH_DATACENTER')) queueGuide('GUIDE_TECH_DATACENTER');
+
+    // First Catbox Storage built
+    if (state.nodes.some((n) => n.blueprintId === 'WAREHOUSE')) {
+      queueGuide('GUIDE_WAREHOUSE');
+    }
+
+    if (onboardingFinished) {
+      // First time player can afford Stage 1 Tech
+      if (!hasTech(state, 'TECH_SILICON') && state.cash >= 350 && state.nodes.length >= 4) {
+        queueGuide('GUIDE_FIRST_RESEARCH');
+      }
+
+      // First live Market Shock
+      if (state.activeShock) {
+        queueGuide('GUIDE_MARKET_SHOCK');
+      }
+
+      // Multi-floor expansion becomes available
+      const floor1Rooms = state.unlockedSlots.filter((s) => s.startsWith('F1_R')).length;
+      if (state.floorsUnlocked > 1 || hasTech(state, 'TECH_SILICON') || floor1Rooms >= 4) {
+        queueGuide('GUIDE_FLOOR_EXPANSION');
+      }
+
+      // West Yard 12-lot expansion becomes available
+      const yardLots = state.unlockedSlots.filter((s) => s.startsWith('Y')).length;
+      if (
+        (state.yardExpansions ?? 1) < MAX_YARD_EXPANSIONS &&
+        (hasTech(state, 'TECH_SILICON') || yardLots >= 4)
+      ) {
+        queueGuide('GUIDE_YARD_EXPANSION');
+      }
+    }
+  }
+
+  if (!changed) return state;
+
+  if (playSound) {
+    if (completedNow) simAudio.contractDone();
+    else if (stepAdvanced) simAudio.upgrade();
+  }
+
+  const nextLogs = completedNow
+    ? [
+        {
+          id: nextId++,
+          timeSec: Math.floor(state.simTimeSec),
+          text: 'TUTORIAL COMPLETE! Coach Whiskers will pop in with tips whenever new tech or expansions unlock.',
+          tone: 'good' as const,
+        },
+        ...state.logs,
+      ].slice(0, 36)
+    : state.logs;
+
+  return {
+    ...state,
+    contracts: nextContracts,
+    logs: nextLogs,
+    nextId,
+    tutorial: {
+      active,
+      step,
+      dismissed,
+      showUnlockGuides,
+      seenGuides,
+      pendingGuides,
+    },
+  };
+}
+
+export function advanceTutorialStep(state: SimState): SimState {
+  const tut = state.tutorial;
+  if (!tut || !tut.active || tut.step === 'COMPLETE') return state;
+  const idx = TUTORIAL_STEP_ORDER.indexOf(tut.step);
+  const nextStep = TUTORIAL_STEP_ORDER[idx + 1] ?? 'COMPLETE';
+  const done = nextStep === 'COMPLETE';
+  if (done) simAudio.contractDone();
+  else simAudio.upgrade();
+
+  const updated: SimState = {
+    ...state,
+    tutorial: {
+      ...tut,
+      active: !done,
+      step: nextStep,
+    },
+    logs: done
+      ? [
+          {
+            id: state.nextId,
+            timeSec: Math.floor(state.simTimeSec),
+            text: 'TUTORIAL COMPLETE! Coach Whiskers will pop in whenever new tech or expansions unlock.',
+            tone: 'good' as const,
+          },
+          ...state.logs,
+        ].slice(0, 36)
+      : state.logs,
+    nextId: done ? state.nextId + 1 : state.nextId,
+  };
+  return evaluateTutorialProgress(updated, false);
+}
+
+export function dismissTutorial(state: SimState): SimState {
+  simAudio.click();
+  return evaluateTutorialProgress(
+    {
+      ...state,
+      tutorial: {
+        ...state.tutorial,
+        active: false,
+        dismissed: true,
+      },
+    },
+    false
+  );
+}
+
+export function restartTutorial(state: SimState): SimState {
+  simAudio.click();
+  // Jump right to the first incomplete setup step (or Step 1 if everything is already done)
+  const firstIncomplete =
+    TUTORIAL_STEPS.find((s) => !s.isComplete(state))?.id ?? 'BUILD_ORE';
+  return {
+    ...state,
+    tutorial: {
+      ...state.tutorial,
+      active: true,
+      dismissed: false,
+      step: firstIncomplete,
+    },
+  };
+}
+
+export function acknowledgeUnlockGuide(state: SimState, guideId: UnlockGuideId): SimState {
+  simAudio.click();
+  const seen = state.tutorial.seenGuides.includes(guideId)
+    ? state.tutorial.seenGuides
+    : [...state.tutorial.seenGuides, guideId];
+  return {
+    ...state,
+    tutorial: {
+      ...state.tutorial,
+      seenGuides: seen,
+      pendingGuides: state.tutorial.pendingGuides.filter((id) => id !== guideId),
+    },
+  };
+}
+
+export function dismissAllUnlockGuides(state: SimState): SimState {
+  simAudio.click();
+  const seen = Array.from(
+    new Set([...state.tutorial.seenGuides, ...state.tutorial.pendingGuides])
+  );
+  return {
+    ...state,
+    tutorial: {
+      ...state.tutorial,
+      seenGuides: seen,
+      pendingGuides: [],
+    },
+  };
+}
+
+export function toggleUnlockGuides(state: SimState, enabled: boolean): SimState {
+  simAudio.click();
+  return {
+    ...state,
+    tutorial: {
+      ...state.tutorial,
+      showUnlockGuides: enabled,
+      pendingGuides: enabled ? state.tutorial.pendingGuides : [],
+    },
   };
 }

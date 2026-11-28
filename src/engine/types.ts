@@ -239,6 +239,38 @@ export interface SessionStats {
   nodesBuilt: number;
 }
 
+export type TutorialStepId =
+  | 'BUILD_ORE'
+  | 'BUILD_ENERGY'
+  | 'BUILD_SMELTER'
+  | 'BUILD_SELLER'
+  | 'SET_MAX_BUY'
+  | 'SET_MIN_SELL'
+  | 'ACCEPT_CONTRACT'
+  | 'UPGRADE_STATION'
+  | 'COMPLETE';
+
+export type UnlockGuideId =
+  | 'GUIDE_FIRST_RESEARCH'
+  | 'GUIDE_MARKET_SHOCK'
+  | 'GUIDE_WAREHOUSE'
+  | 'GUIDE_FLOOR_EXPANSION'
+  | 'GUIDE_YARD_EXPANSION'
+  | 'GUIDE_TECH_SILICON'
+  | 'GUIDE_TECH_POLYMER'
+  | 'GUIDE_TECH_COMPUTERS'
+  | 'GUIDE_TECH_QUANT_AI'
+  | 'GUIDE_TECH_DATACENTER';
+
+export interface TutorialState {
+  active: boolean;
+  step: TutorialStepId;
+  dismissed: boolean;
+  showUnlockGuides: boolean;
+  seenGuides: UnlockGuideId[];
+  pendingGuides: UnlockGuideId[];
+}
+
 export interface SimState {
   version: number;
   tick: number;
@@ -267,5 +299,6 @@ export interface SimState {
   telemetry: TelemetryPoint[];
   stats: SessionStats;
   logs: { id: number; timeSec: number; text: string; tone: 'info' | 'good' | 'warn' | 'bad' }[];
+  tutorial: TutorialState;
   nextId: number;
 }

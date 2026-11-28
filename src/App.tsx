@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   acceptContract,
+  acknowledgeUnlockGuide,
+  advanceTutorialStep,
   buildNodeInSlot,
   buyNewFloor,
   buyUpgrade,
   buyYardExpansion,
   createInitialState,
   deleteNode,
+  dismissAllUnlockGuides,
+  dismissTutorial,
   getNextAvailableTech,
   getNextFloorCost,
   getVisibleCatCount,
@@ -17,11 +21,13 @@ import {
   MAX_YARD_EXPANSIONS,
   moveOrSwapNode,
   repayDebt,
+  restartTutorial,
   setAllTradingDesksAi,
   setEdgePriority,
   setWarehouseResource,
   stepSimulation,
   takeEmergencyLoan,
+  toggleUnlockGuides,
   unlockBuildingSlot,
   unlockTechStage,
   updateNodeRules,
@@ -29,14 +35,24 @@ import {
   upgradeNode,
   YARD_EXPANSION_COST,
 } from './engine/sim';
-import { clearSimState, loadSimState, saveSimState } from './engine/storage';
-import { RESOURCE_LIST, RESOURCES, UPGRADES } from './game/marginConfig';
+import {
+  autosaveSession,
+  clearSimState,
+  createNewSaveSlot,
+  getActiveSlotId,
+  loadSimState,
+  saveSimState,
+  setActiveSlotId,
+} from './engine/storage';
+import { BLUEPRINTS, RESOURCE_LIST, RESOURCES, UPGRADES } from './game/marginConfig';
+import { TUTORIAL_STEPS, UNLOCK_GUIDES } from './game/tutorialConfig';
 import { SimState } from './engine/types';
 import { IsoOffice3D } from './components/IsoOffice3D';
-import { Inspector } from './components/Inspector';
+import { Inspector, InspectorTutorialHighlight } from './components/Inspector';
 import { Sparkline } from './components/Sparkline';
 import { SaveModal } from './components/SaveModal';
 import { UpgradesModal } from './components/UpgradesModal';
+import { GuidePlaybookModal, TutorialCoach } from './components/TutorialCoach';
 import { simAudio } from './engine/audio';
 
 const TICK_MS = 100;
@@ -48,19 +64,36 @@ function formatDuration(sec: number): string {
   return `${m}:${rem.toString().padStart(2, '0')}`;
 }
 
+function getDefaultSelection(st: SimState): { nodeId: string | null; slotId: string | null } {
+  if (st.nodes.length === 0) {
+    return { nodeId: null, slotId: null };
+  }
+  const preferred =
+    st.nodes.find((n) => BLUEPRINTS[n.blueprintId]?.kind === 'PROCESSOR') ?? st.nodes[0];
+  return { nodeId: preferred.id, slotId: preferred.slotId };
+}
+
 export const App: React.FC = () => {
   const [state, setState] = useState<SimState>(() => loadSimState() ?? createInitialState());
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  const [activeSlotId, setActiveSlotIdState] = useState<string | null>(() => getActiveSlotId());
   const [viewedFloor, setViewedFloor] = useState<number | 'ALL'>(1);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>('N3');
-  const [selectedSlotId, setSelectedSlotId] = useState<string | null>('F1_R1');
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
+    () => getDefaultSelection(state).nodeId
+  );
+  const [selectedSlotId, setSelectedSlotId] = useState<string | null>(
+    () => getDefaultSelection(state).slotId
+  );
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [movingFromNodeId, setMovingFromNodeId] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [showSaves, setShowSaves] = useState(false);
   const [showUpgrades, setShowUpgrades] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
+
+  const contractsPanelRef = useRef<HTMLDivElement>(null);
 
   // Fixed-timestep simulation loop
   useEffect(() => {
@@ -77,10 +110,10 @@ export const App: React.FC = () => {
     return () => clearInterval(interval);
   }, [state.speed]);
 
-  // Autosave every 5s + beforeunload
+  // Autosave session + active slot every 5s and beforeunload
   useEffect(() => {
-    const t = setInterval(() => saveSimState(stateRef.current), 5000);
-    const onUnload = () => saveSimState(stateRef.current);
+    const t = setInterval(() => autosaveSession(stateRef.current), 5000);
+    const onUnload = () => autosaveSession(stateRef.current);
     window.addEventListener('beforeunload', onUnload);
     return () => {
       clearInterval(t);
@@ -97,6 +130,7 @@ export const App: React.FC = () => {
         setMovingFromNodeId(null);
         setShowSaves(false);
         setShowUpgrades(false);
+        setShowGuide(false);
       } else if (e.key === ' ') {
         e.preventDefault();
         setState((s) => ({ ...s, speed: s.speed === 0 ? 1 : 0 }));
@@ -150,26 +184,181 @@ export const App: React.FC = () => {
     return count;
   }, [state.cash, state.upgrades, state.unlockedTechs, nextTech]);
 
+  // --- Active Tutorial Step & Contextual Unlock Guide ---
+  const activeTutorialStep = useMemo(() => {
+    const tut = state.tutorial;
+    if (!tut || !tut.active || tut.dismissed || tut.step === 'COMPLETE') return null;
+    return TUTORIAL_STEPS.find((s) => s.id === tut.step) ?? null;
+  }, [state.tutorial]);
+
+  const activeUnlockGuideId = useMemo(() => {
+    if (activeTutorialStep) return null;
+    const tut = state.tutorial;
+    if (!tut || !tut.showUnlockGuides || tut.pendingGuides.length === 0) return null;
+    return tut.pendingGuides[0];
+  }, [activeTutorialStep, state.tutorial]);
+
+  const activeUnlockGuide = activeUnlockGuideId ? UNLOCK_GUIDES[activeUnlockGuideId] : null;
+
+  // Compute live target highlights for 3D scene, Inspector, and Contracts
+  const tutorialTargets = useMemo(() => {
+    if (!activeTutorialStep) {
+      return {
+        slotId: null as string | null,
+        nodeId: null as string | null,
+        inspector: null as InspectorTutorialHighlight | null,
+        highlightContracts: false,
+      };
+    }
+
+    const occupied = new Set(state.nodes.map((n) => n.slotId));
+    const pickEmptySlot = (preferred: string[], prefix: string) => {
+      for (const s of preferred) {
+        if (state.unlockedSlots.includes(s) && !occupied.has(s)) return s;
+      }
+      return (
+        state.unlockedSlots.find((s) => s.startsWith(prefix) && !occupied.has(s)) ?? null
+      );
+    };
+
+    let slotId: string | null = null;
+    let nodeId: string | null = null;
+
+    switch (activeTutorialStep.id) {
+      case 'BUILD_ORE':
+        slotId = pickEmptySlot(['Y1', 'Y2', 'Y3'], 'Y');
+        break;
+      case 'BUILD_ENERGY':
+        slotId = pickEmptySlot(['Y2', 'Y1', 'Y3'], 'Y');
+        break;
+      case 'BUILD_SMELTER':
+        slotId = pickEmptySlot(['F1_R1', 'F1_R2', 'F1_R3'], 'F1_R');
+        break;
+      case 'BUILD_SELLER':
+        slotId = pickEmptySlot(['F1_R2', 'F1_R1', 'F1_R3'], 'F1_R');
+        break;
+      case 'SET_MAX_BUY': {
+        const imp =
+          state.nodes.find((n) => n.blueprintId === 'IMP_ORE') ??
+          state.nodes.find((n) => BLUEPRINTS[n.blueprintId]?.kind === 'IMPORTER');
+        nodeId = imp?.id ?? null;
+        break;
+      }
+      case 'SET_MIN_SELL': {
+        const sell =
+          state.nodes.find((n) => n.blueprintId === 'SELL_ALLOY') ??
+          state.nodes.find((n) => BLUEPRINTS[n.blueprintId]?.kind === 'SELLER');
+        nodeId = sell?.id ?? null;
+        break;
+      }
+      case 'UPGRADE_STATION': {
+        const target =
+          state.nodes.find((n) => n.blueprintId === 'PROC_SMELTER') ??
+          state.nodes.find((n) => n.blueprintId === 'SELL_ALLOY') ??
+          state.nodes[0];
+        nodeId = target?.id ?? null;
+        break;
+      }
+      default:
+        break;
+    }
+
+    const inspector: InspectorTutorialHighlight | null =
+      activeTutorialStep.highlightBlueprintId ||
+      activeTutorialStep.highlightIndoorTab ||
+      activeTutorialStep.highlightRule
+        ? {
+            blueprintId: activeTutorialStep.highlightBlueprintId,
+            indoorTab: activeTutorialStep.highlightIndoorTab,
+            rule: activeTutorialStep.highlightRule,
+          }
+        : null;
+
+    return {
+      slotId,
+      nodeId,
+      inspector,
+      highlightContracts: Boolean(activeTutorialStep.highlightContracts),
+    };
+  }, [activeTutorialStep, state.nodes, state.unlockedSlots]);
+
+  const handleFocusStepTarget = () => {
+    if (!activeTutorialStep) return;
+    if (tutorialTargets.slotId) {
+      setViewedFloor(1);
+      setSelectedNodeId(null);
+      setSelectedEdgeId(null);
+      setSelectedSlotId(tutorialTargets.slotId);
+      simAudio.click();
+    } else if (tutorialTargets.nodeId) {
+      const targetNode = state.nodes.find((n) => n.id === tutorialTargets.nodeId);
+      if (targetNode) {
+        setViewedFloor(targetNode.floor === 0 ? 1 : targetNode.floor);
+        setSelectedNodeId(targetNode.id);
+        setSelectedSlotId(targetNode.slotId);
+        setSelectedEdgeId(null);
+        simAudio.click();
+      }
+    } else if (tutorialTargets.highlightContracts) {
+      contractsPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      simAudio.click();
+    }
+  };
+
   const handleReset = () => {
-    if (!window.confirm('Build a fresh Paw Street Tower? (Manual save slots stay safe)')) {
+    if (
+      !window.confirm(
+        'Start a fresh Paw Street Tower with the setup tutorial? (Your saved slots stay safe!)'
+      )
+    ) {
       return;
     }
     clearSimState();
+    setActiveSlotId(null);
+    setActiveSlotIdState(null);
     const fresh = createInitialState();
+    saveSimState(fresh);
     setState(fresh);
     setViewedFloor(1);
-    setSelectedNodeId('N3');
-    setSelectedSlotId('F1_R1');
+    setSelectedNodeId(null);
+    setSelectedSlotId(null);
     setSelectedEdgeId(null);
+    setMovingFromNodeId(null);
   };
 
-  const handleLoadState = (loaded: SimState) => {
+  const handleLoadState = (loaded: SimState, slotId: string | null) => {
     saveSimState(loaded);
+    setActiveSlotId(slotId);
+    setActiveSlotIdState(slotId);
     setState(loaded);
     setViewedFloor(1);
-    setSelectedNodeId(loaded.nodes[0]?.id ?? null);
-    setSelectedSlotId(loaded.nodes[0]?.slotId ?? null);
+    const defSel = getDefaultSelection(loaded);
+    setSelectedNodeId(defSel.nodeId);
+    setSelectedSlotId(defSel.slotId);
     setSelectedEdgeId(null);
+    setMovingFromNodeId(null);
+  };
+
+  const handleStartNewGameInSlot = (slotName: string, skipTutorial: boolean) => {
+    // 1) Safely preserve current run before starting a brand-new game in a new slot!
+    if (activeSlotId) {
+      autosaveSession(stateRef.current);
+    } else if (stateRef.current.nodes.length > 0) {
+      createNewSaveSlot('Previous Tower', stateRef.current, false);
+    }
+
+    // 2) Create fresh state, bind it to a brand-new save slot, and switch to it
+    const fresh = createInitialState({ skipTutorial });
+    const created = createNewSaveSlot(slotName, fresh, true);
+    saveSimState(fresh);
+    setActiveSlotIdState(created.slotId);
+    setState(fresh);
+    setViewedFloor(1);
+    const defSel = getDefaultSelection(fresh);
+    setSelectedNodeId(defSel.nodeId);
+    setSelectedSlotId(defSel.slotId);
+    setSelectedEdgeId(null);
+    setMovingFromNodeId(null);
   };
 
   const handleBuyFloor = () => {
@@ -192,6 +381,7 @@ export const App: React.FC = () => {
   const hasForecast = hasUpgrade(state, 'INSIDER_FORECAST') || state.activeAiTier >= 2;
   const creditAmt = hasUpgrade(state, 'CREDIT_PRIME') ? 1500 : 500;
   const nextFloorCost = getNextFloorCost(state.floorsUnlocked);
+  const guideHighlight = activeUnlockGuide?.highlightTarget ?? null;
 
   return (
     <div className="app-shell">
@@ -216,7 +406,7 @@ export const App: React.FC = () => {
               {state.netCashPerSec >= 0 ? '+' : '-'}${Math.abs(state.netCashPerSec).toFixed(1)}/s
             </span>
           </div>
-          <div className="kpi">
+          <div className="kpi kpi-curve">
             <span className="kpi-lbl">CURVE</span>
             <Sparkline
               data={state.telemetry.map((t) => t.cash)}
@@ -273,6 +463,14 @@ export const App: React.FC = () => {
             🔬 RESEARCH {affordableResearchCount > 0 ? `(${affordableResearchCount})` : ''}
           </button>
 
+          <button
+            className="btn-xs"
+            onClick={() => setShowGuide(true)}
+            title="Open Coach Whiskers Tutorial & Unlock Playbook"
+          >
+            🎓 GUIDE
+          </button>
+
           <button className="btn-xs" onClick={() => setShowSaves(true)}>
             SAVES
           </button>
@@ -315,7 +513,11 @@ export const App: React.FC = () => {
       </header>
 
       {/* FIXED-HEIGHT MARKET TICKER */}
-      <div className={`shock-banner ${state.activeShock ? 'active' : 'calm'}`}>
+      <div
+        className={`shock-banner ${state.activeShock ? 'active' : 'calm'} ${
+          guideHighlight === 'MARKET_BANNER' ? 'tutorial-pulse' : ''
+        }`}
+      >
         {state.activeShock ? (
           <>
             <strong>⚡ MARKET SHOCK: {state.activeShock.title}</strong>
@@ -348,7 +550,11 @@ export const App: React.FC = () => {
         <aside className="sidebar-left tower-left">
           <div className="panel floor-panel">
             {nextTech && (
-              <div className="next-tech-card">
+              <div
+                className={`next-tech-card ${
+                  guideHighlight === 'NEXT_TECH' ? 'tutorial-pulse' : ''
+                }`}
+              >
                 <div className="next-tech-lbl">NEXT RESEARCH</div>
                 <div className="next-tech-name">{nextTech.name}</div>
                 <div className="next-tech-sub">{nextTech.unlocksSummary}</div>
@@ -377,30 +583,33 @@ export const App: React.FC = () => {
                 </button>
               )}
 
-              {Array.from({ length: state.floorsUnlocked }, (_, idx) => state.floorsUnlocked - idx).map(
-                (f) => {
-                  const floorNodes = state.nodes.filter((n) =>
-                    f === 1 ? n.floor <= 1 : n.floor === f
-                  );
-                  const floorCats = floorNodes.reduce((s, n) => s + getVisibleCatCount(n), 0);
-                  return (
-                    <button
-                      key={f}
-                      className={`floor-btn ${viewedFloor === f ? 'active' : ''}`}
-                      onClick={() => setViewedFloor(f)}
-                    >
-                      <span>
-                        <strong>F{f}</strong> {f === 1 ? 'Lobby + Yard' : `Floor ${f}`}
-                      </span>
-                      <span className="floor-badge">🐱 {floorCats}</span>
-                    </button>
-                  );
-                }
-              )}
+              {Array.from(
+                { length: state.floorsUnlocked },
+                (_, idx) => state.floorsUnlocked - idx
+              ).map((f) => {
+                const floorNodes = state.nodes.filter((n) =>
+                  f === 1 ? n.floor <= 1 : n.floor === f
+                );
+                const floorCats = floorNodes.reduce((s, n) => s + getVisibleCatCount(n), 0);
+                return (
+                  <button
+                    key={f}
+                    className={`floor-btn ${viewedFloor === f ? 'active' : ''}`}
+                    onClick={() => setViewedFloor(f)}
+                  >
+                    <span>
+                      <strong>F{f}</strong> {f === 1 ? 'Lobby + Yard' : `Floor ${f}`}
+                    </span>
+                    <span className="floor-badge">🐱 {floorCats}</span>
+                  </button>
+                );
+              })}
 
               {canSeeFloorExpansion && state.floorsUnlocked < MAX_FLOORS && (
                 <button
-                  className="btn-secondary floor-buy-btn"
+                  className={`btn-secondary floor-buy-btn ${
+                    guideHighlight === 'FLOOR_BUY' ? 'tutorial-pulse' : ''
+                  }`}
                   disabled={state.cash < nextFloorCost}
                   onClick={handleBuyFloor}
                 >
@@ -410,7 +619,9 @@ export const App: React.FC = () => {
 
               {canSeeYardExpansion && (
                 <button
-                  className="btn-secondary floor-buy-btn"
+                  className={`btn-secondary floor-buy-btn ${
+                    guideHighlight === 'YARD_BUY' ? 'tutorial-pulse' : ''
+                  }`}
                   disabled={state.cash < YARD_EXPANSION_COST}
                   onClick={() => {
                     if (state.cash < YARD_EXPANSION_COST) return;
@@ -471,7 +682,7 @@ export const App: React.FC = () => {
           </div>
         </aside>
 
-        {/* CENTER: TRUE 3D ISOMETRIC OFFICE CAT TOWER */}
+        {/* CENTER: TRUE 3D ISOMETRIC OFFICE CAT TOWER + COACH WHISKERS OVERLAY */}
         <main className="board-wrap">
           <IsoOffice3D
             state={state}
@@ -480,6 +691,8 @@ export const App: React.FC = () => {
             selectedSlotId={selectedSlotId}
             selectedEdgeId={selectedEdgeId}
             movingFromNodeId={movingFromNodeId}
+            tutorialHighlightSlotId={tutorialTargets.slotId}
+            tutorialHighlightNodeId={tutorialTargets.nodeId}
             onSelectSlot={(slotId) => {
               setSelectedSlotId(slotId);
               setSelectedNodeId(null);
@@ -505,6 +718,19 @@ export const App: React.FC = () => {
             }}
             onCancelMove={() => setMovingFromNodeId(null)}
           />
+
+          <TutorialCoach
+            state={state}
+            activeStep={activeTutorialStep}
+            activeUnlockGuideId={activeUnlockGuideId}
+            onFocusStepTarget={handleFocusStepTarget}
+            onAdvanceStep={() => setState((s) => advanceTutorialStep(s))}
+            onSkipTutorial={() => setState((s) => dismissTutorial(s))}
+            onAckGuide={(id) => setState((s) => acknowledgeUnlockGuide(s, id))}
+            onDismissAllGuides={() => setState((s) => dismissAllUnlockGuides(s))}
+            onOpenPlaybook={() => setShowGuide(true)}
+            moveBannerVisible={Boolean(movingFromNodeId)}
+          />
         </main>
 
         {/* RIGHT COLUMN: PINNED INSPECTOR / STAGE BUILDER + CONTRACTS + LOG */}
@@ -514,6 +740,7 @@ export const App: React.FC = () => {
             selectedNode={selectedNode}
             selectedSlotId={selectedSlotId}
             selectedEdge={selectedEdge}
+            tutorialHighlight={tutorialTargets.inspector}
             onUnlockSlot={(slotId) => setState((s) => unlockBuildingSlot(s, slotId))}
             onBuildInSlot={(bpId, slotId) => {
               setState((s) => {
@@ -552,15 +779,22 @@ export const App: React.FC = () => {
             }
           />
 
-          <div className="panel contracts-panel">
+          <div
+            ref={contractsPanelRef}
+            className={`panel contracts-panel ${
+              tutorialTargets.highlightContracts ? 'tutorial-panel-focus' : ''
+            }`}
+          >
             <div className="panel-title">CLIENT CONTRACTS BOARD</div>
             {state.contracts.length === 0 ? (
               <div className="muted">Waiting for next feline client order...</div>
             ) : (
               <div className="contract-list">
-                {state.contracts.map((c) => {
+                {state.contracts.map((c, idx) => {
                   const res = RESOURCES[c.resource];
                   const pct = Math.min(100, (c.deliveredQty / c.requiredQty) * 100);
+                  const pulseAccept =
+                    tutorialTargets.highlightContracts && !c.accepted && idx === 0;
                   return (
                     <div
                       key={c.id}
@@ -593,7 +827,9 @@ export const App: React.FC = () => {
                         </div>
                       ) : (
                         <button
-                          className="btn-primary btn-sm"
+                          className={`btn-primary btn-sm ${
+                            pulseAccept ? 'tutorial-pulse' : ''
+                          }`}
                           onClick={() => setState((s) => acceptContract(s, c.id))}
                         >
                           ACCEPT ORDER
@@ -622,7 +858,10 @@ export const App: React.FC = () => {
       {showSaves && (
         <SaveModal
           state={state}
+          activeSlotId={activeSlotId}
+          onActiveSlotChange={setActiveSlotIdState}
           onLoadState={handleLoadState}
+          onStartNewGameInSlot={handleStartNewGameInSlot}
           onClose={() => setShowSaves(false)}
         />
       )}
@@ -633,6 +872,15 @@ export const App: React.FC = () => {
           onUnlockTech={(id) => setState((s) => unlockTechStage(s, id))}
           onBuyUpgrade={(id) => setState((s) => buyUpgrade(s, id))}
           onClose={() => setShowUpgrades(false)}
+        />
+      )}
+
+      {showGuide && (
+        <GuidePlaybookModal
+          state={state}
+          onRestartTutorial={() => setState((s) => restartTutorial(s))}
+          onToggleUnlockGuides={(enabled) => setState((s) => toggleUnlockGuides(s, enabled))}
+          onClose={() => setShowGuide(false)}
         />
       )}
     </div>

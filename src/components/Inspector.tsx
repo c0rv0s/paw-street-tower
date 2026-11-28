@@ -22,11 +22,18 @@ import {
   isResourceUnlocked,
 } from '../engine/sim';
 
+export interface InspectorTutorialHighlight {
+  blueprintId?: string;
+  indoorTab?: 'CRAFT' | 'SELL' | 'STORE' | 'AI';
+  rule?: 'MAX_BUY' | 'MIN_SELL' | 'UPGRADE';
+}
+
 interface InspectorProps {
   state: SimState;
   selectedNode: NodeInstance | null;
   selectedSlotId: string | null;
   selectedEdge: Edge | null;
+  tutorialHighlight?: InspectorTutorialHighlight | null;
   onUnlockSlot: (slotId: string) => void;
   onBuildInSlot: (blueprintId: string, slotId: string) => void;
   onUpgradeNode: (id: string) => void;
@@ -54,6 +61,7 @@ export const Inspector: React.FC<InspectorProps> = ({
   selectedNode,
   selectedSlotId,
   selectedEdge,
+  tutorialHighlight,
   onUnlockSlot,
   onBuildInSlot,
   onUpgradeNode,
@@ -199,10 +207,11 @@ export const Inspector: React.FC<InspectorProps> = ({
 
         const renderYardCard = (bp: NodeBlueprint) => {
           const canAfford = state.cash >= bp.buildCost;
+          const isTutTarget = tutorialHighlight?.blueprintId === bp.id;
           return (
             <button
               key={bp.id}
-              className="bp-card"
+              className={`bp-card ${isTutTarget ? 'tutorial-pulse' : ''}`}
               disabled={!canAfford}
               style={{ borderLeftColor: bp.color }}
               onClick={() => onBuildInSlot(bp.id, selectedSlotId)}
@@ -290,13 +299,21 @@ export const Inspector: React.FC<InspectorProps> = ({
             style={{ gridTemplateColumns: aiUnlocked ? 'repeat(4, 1fr)' : 'repeat(3, 1fr)' }}
           >
             <button
-              className={`tab-btn ${activeTab === 'CRAFT' ? 'active' : ''}`}
+              className={`tab-btn ${activeTab === 'CRAFT' ? 'active' : ''} ${
+                tutorialHighlight?.indoorTab === 'CRAFT' && activeTab !== 'CRAFT'
+                  ? 'tutorial-pulse'
+                  : ''
+              }`}
               onClick={() => setIndoorTab('CRAFT')}
             >
               2·CRAFT
             </button>
             <button
-              className={`tab-btn ${activeTab === 'SELL' ? 'active' : ''}`}
+              className={`tab-btn ${activeTab === 'SELL' ? 'active' : ''} ${
+                tutorialHighlight?.indoorTab === 'SELL' && activeTab !== 'SELL'
+                  ? 'tutorial-pulse'
+                  : ''
+              }`}
               onClick={() => setIndoorTab('SELL')}
             >
               3·SELL
@@ -340,10 +357,11 @@ export const Inspector: React.FC<InspectorProps> = ({
                       const inputs = bp.recipe ? (Object.keys(bp.recipe.inputs) as ResourceId[]) : [];
                       const missing = inputs.filter((r) => !producedOnCampus.has(r));
                       const ready = missing.length === 0;
+                      const isTutTarget = tutorialHighlight?.blueprintId === bp.id;
                       return (
                         <button
                           key={bp.id}
-                          className="bp-card"
+                          className={`bp-card ${isTutTarget ? 'tutorial-pulse' : ''}`}
                           disabled={!canAfford}
                           style={{ borderLeftColor: bp.color }}
                           onClick={() => onBuildInSlot(bp.id, selectedSlotId)}
@@ -384,10 +402,11 @@ export const Inspector: React.FC<InspectorProps> = ({
               {sellList.map((bp) => {
                 const canAfford = state.cash >= bp.buildCost;
                 const isMade = bp.resource ? producedOnCampus.has(bp.resource) : false;
+                const isTutTarget = tutorialHighlight?.blueprintId === bp.id;
                 return (
                   <button
                     key={bp.id}
-                    className="bp-card"
+                    className={`bp-card ${isTutTarget ? 'tutorial-pulse' : ''}`}
                     disabled={!canAfford}
                     style={{ borderLeftColor: bp.color }}
                     onClick={() => onBuildInSlot(bp.id, selectedSlotId)}
@@ -662,41 +681,51 @@ export const Inspector: React.FC<InspectorProps> = ({
               </>
             )}
 
-            <label className="rule-toggle">
-              <input
-                type="checkbox"
-                disabled={aiActiveHere}
-                checked={selectedNode.rules.maxBuyPrice !== null}
-                onChange={(e) =>
-                  onUpdateRules(selectedNode.id, {
-                    maxBuyPrice: e.target.checked ? Number(resDef.basePrice.toFixed(2)) : null,
-                  })
-                }
-              />
-              <span>
-                Max Buy:{' '}
-                <b>
-                  {selectedNode.rules.maxBuyPrice !== null
-                    ? `$${selectedNode.rules.maxBuyPrice.toFixed(2)}`
-                    : 'OFF'}
-                </b>
-              </span>
-            </label>
-            {selectedNode.rules.maxBuyPrice !== null && (
-              <input
-                type="range"
-                disabled={aiActiveHere}
-                min={resDef.minPrice}
-                max={resDef.maxPrice}
-                step={0.25}
-                value={selectedNode.rules.maxBuyPrice}
-                onChange={(e) =>
-                  onUpdateRules(selectedNode.id, { maxBuyPrice: Number(e.target.value) })
-                }
-              />
-            )}
-            <div className="rule-hint">
-              {resDef.short} Spot: ${spotPrice.toFixed(2)} (Base ${resDef.basePrice.toFixed(2)})
+            <div
+              className={`rule-limit-box ${
+                tutorialHighlight?.rule === 'MAX_BUY'
+                  ? selectedNode.rules.maxBuyPrice === null
+                    ? 'tutorial-highlight-box tutorial-pulse'
+                    : 'tutorial-highlight-box done'
+                  : ''
+              }`}
+            >
+              <label className="rule-toggle">
+                <input
+                  type="checkbox"
+                  disabled={aiActiveHere}
+                  checked={selectedNode.rules.maxBuyPrice !== null}
+                  onChange={(e) =>
+                    onUpdateRules(selectedNode.id, {
+                      maxBuyPrice: e.target.checked ? Number(resDef.basePrice.toFixed(2)) : null,
+                    })
+                  }
+                />
+                <span>
+                  Max Buy:{' '}
+                  <b>
+                    {selectedNode.rules.maxBuyPrice !== null
+                      ? `$${selectedNode.rules.maxBuyPrice.toFixed(2)}`
+                      : 'OFF'}
+                  </b>
+                </span>
+              </label>
+              {selectedNode.rules.maxBuyPrice !== null && (
+                <input
+                  type="range"
+                  disabled={aiActiveHere}
+                  min={resDef.minPrice}
+                  max={resDef.maxPrice}
+                  step={0.25}
+                  value={selectedNode.rules.maxBuyPrice}
+                  onChange={(e) =>
+                    onUpdateRules(selectedNode.id, { maxBuyPrice: Number(e.target.value) })
+                  }
+                />
+              )}
+              <div className="rule-hint">
+                {resDef.short} Spot: ${spotPrice.toFixed(2)} (Base ${resDef.basePrice.toFixed(2)})
+              </div>
             </div>
           </div>
         )}
@@ -740,41 +769,51 @@ export const Inspector: React.FC<InspectorProps> = ({
                 </>
               )}
 
-              <label className="rule-toggle">
-                <input
-                  type="checkbox"
-                  disabled={aiActiveHere}
-                  checked={selectedNode.rules.minSellPrice !== null}
-                  onChange={(e) =>
-                    onUpdateRules(selectedNode.id, {
-                      minSellPrice: e.target.checked ? Number(resDef.basePrice.toFixed(2)) : null,
-                    })
-                  }
-                />
-                <span>
-                  Min Sell:{' '}
-                  <b>
-                    {selectedNode.rules.minSellPrice !== null
-                      ? `$${selectedNode.rules.minSellPrice.toFixed(2)}`
-                      : 'OFF'}
-                  </b>
-                </span>
-              </label>
-              {selectedNode.rules.minSellPrice !== null && (
-                <input
-                  type="range"
-                  disabled={aiActiveHere}
-                  min={resDef.minPrice}
-                  max={resDef.maxPrice}
-                  step={Math.max(0.5, Number((resDef.basePrice * 0.02).toFixed(1)))}
-                  value={selectedNode.rules.minSellPrice}
-                  onChange={(e) =>
-                    onUpdateRules(selectedNode.id, { minSellPrice: Number(e.target.value) })
-                  }
-                />
-              )}
-              <div className="rule-hint">
-                {resDef.short} Spot: ${spotPrice.toFixed(2)} (Base ${resDef.basePrice.toFixed(2)})
+              <div
+                className={`rule-limit-box ${
+                  tutorialHighlight?.rule === 'MIN_SELL'
+                    ? selectedNode.rules.minSellPrice === null
+                      ? 'tutorial-highlight-box tutorial-pulse'
+                      : 'tutorial-highlight-box done'
+                    : ''
+                }`}
+              >
+                <label className="rule-toggle">
+                  <input
+                    type="checkbox"
+                    disabled={aiActiveHere}
+                    checked={selectedNode.rules.minSellPrice !== null}
+                    onChange={(e) =>
+                      onUpdateRules(selectedNode.id, {
+                        minSellPrice: e.target.checked ? Number(resDef.basePrice.toFixed(2)) : null,
+                      })
+                    }
+                  />
+                  <span>
+                    Min Sell:{' '}
+                    <b>
+                      {selectedNode.rules.minSellPrice !== null
+                        ? `$${selectedNode.rules.minSellPrice.toFixed(2)}`
+                        : 'OFF'}
+                    </b>
+                  </span>
+                </label>
+                {selectedNode.rules.minSellPrice !== null && (
+                  <input
+                    type="range"
+                    disabled={aiActiveHere}
+                    min={resDef.minPrice}
+                    max={resDef.maxPrice}
+                    step={Math.max(0.5, Number((resDef.basePrice * 0.02).toFixed(1)))}
+                    value={selectedNode.rules.minSellPrice}
+                    onChange={(e) =>
+                      onUpdateRules(selectedNode.id, { minSellPrice: Number(e.target.value) })
+                    }
+                  />
+                )}
+                <div className="rule-hint">
+                  {resDef.short} Spot: ${spotPrice.toFixed(2)} (Base ${resDef.basePrice.toFixed(2)})
+                </div>
               </div>
             </div>
           </>
@@ -838,7 +877,9 @@ export const Inspector: React.FC<InspectorProps> = ({
 
       <div className="insp-actions">
         <button
-          className="btn-primary"
+          className={`btn-primary ${
+            tutorialHighlight?.rule === 'UPGRADE' ? 'tutorial-pulse' : ''
+          }`}
           disabled={state.cash < upgCost || Boolean(selectedNode.moving)}
           onClick={() => onUpgradeNode(selectedNode.id)}
         >
