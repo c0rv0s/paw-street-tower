@@ -2494,3 +2494,33 @@ button:disabled {
   padding: 3px 4px;
   font-size: 9px;
 }
+
+.floor-btn.rooftop-party {
+  background: linear-gradient(135deg, #ffe4f3 0%, #cffafe 100%);
+  border-color: #f472b6;
+  color: #831843;
+  font-weight: 900;
+}
+
+.floor-btn.rooftop-party.active {
+  background: linear-gradient(135deg, #f472b6 0%, #06b6d4 100%);
+  border-color: #be185d;
+  color: #ffffff;
+}
+
+.floor-btn.rooftop-party.active .floor-badge {
+  background: rgba(255, 255, 255, 0.25);
+  color: #ffffff;
+}
+
+.rooftop-teaser {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #0369a1;
+  background: #f0f9ff;
+  border: 1px dashed #7dd3fc;
+  border-radius: 8px;
+  padding: 5px 7px;
+  text-align: center;
+  line-height: 1.3;
+}

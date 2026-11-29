@@ -80,7 +80,7 @@ export const App: React.FC = () => {
   stateRef.current = state;
 
   const [activeSlotId, setActiveSlotIdState] = useState<string | null>(() => getActiveSlotId());
-  const [viewedFloor, setViewedFloor] = useState<number | 'ALL'>(1);
+  const [viewedFloor, setViewedFloor] = useState<number | 'ALL' | 'ROOFTOP'>(1);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
     () => getDefaultSelection(state).nodeId
   );
@@ -629,6 +629,16 @@ export const App: React.FC = () => {
                 </button>
               )}
 
+              {state.floorsUnlocked >= MAX_FLOORS && (
+                <button
+                  className={`floor-btn rooftop-party ${viewedFloor === 'ROOFTOP' ? 'active' : ''}`}
+                  onClick={() => setViewedFloor('ROOFTOP')}
+                >
+                  <span>🌴 ROOFTOP PARTY</span>
+                  <span className="floor-badge">BAR & POOL</span>
+                </button>
+              )}
+
               {state.floorsUnlocked > 1 && (
                 <button
                   className={`floor-btn tower-all ${viewedFloor === 'ALL' ? 'active' : ''}`}
@@ -637,6 +647,12 @@ export const App: React.FC = () => {
                   <span>🏙️ ALL FLOORS</span>
                   <span className="floor-badge">{state.floorsUnlocked}F</span>
                 </button>
+              )}
+
+              {state.floorsUnlocked >= 5 && state.floorsUnlocked < MAX_FLOORS && (
+                <div className="rooftop-teaser">
+                  🌴 Reach Floor {MAX_FLOORS} to unlock the Rooftop Sky-Bar & Pool Deck!
+                </div>
               )}
 
               {Array.from(

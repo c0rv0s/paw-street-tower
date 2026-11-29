@@ -633,6 +633,23 @@ export function createCityEnvironment(): CityEnvironmentResult {
       },
     },
     {
+      x: -2.0,
+      z: 24.4,
+      rotY: Math.PI,
+      spec: {
+        w: 7.8,
+        h: 2.55,
+        d: 5.5,
+        bodyColor: 0xfdf2f8,
+        trimColor: 0xffffff,
+        roofColor: 0xf472b6,
+        awningColor: 0xfb7185,
+        floors: 1,
+        rooftopDetail: 'GARDEN',
+        castShadow: true,
+      },
+    },
+    {
       x: 10.5,
       z: 24.2,
       rotY: Math.PI,
@@ -657,10 +674,43 @@ export function createCityEnvironment(): CityEnvironmentResult {
     group.add(b);
   }
 
+  // Sidewalk café patio umbrellas & bistro tables in front of the South shops + East bakery!
+  const addPatioSet = (px: number, pz: number, umbrellaColor: number) => {
+    const tblTop = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.08, 12), toonMat(0xffffff));
+    tblTop.position.set(px, 0.72, pz);
+    const tblLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.14, 0.7, 8), toonMat(0x475569));
+    tblLeg.position.set(px, 0.36, pz);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 2.0, 8), toonMat(0xfffbeb));
+    pole.position.set(px, 1.0, pz);
+    const canopy = new THREE.Mesh(new THREE.ConeGeometry(1.1, 0.45, 8), toonMat(umbrellaColor));
+    canopy.position.set(px, 2.05, pz);
+    group.add(tblTop, tblLeg, pole, canopy);
+  };
+  addPatioSet(-16.2, 18.0, 0x34d399);
+  addPatioSet(-12.8, 18.0, 0xfbbf24);
+  addPatioSet(-3.8, 18.0, 0xfb7185);
+  addPatioSet(-0.2, 18.0, 0x38bdf8);
+  addPatioSet(9.2, 18.0, 0xfbbf24);
+  addPatioSet(24.4, 4.2, 0x34d399);
+  addPatioSet(24.4, 1.4, 0xf472b6);
+
+  // Cute parked pastel cars along side streets for lived-in neighborhood feel!
+  const parkedSpecs: [number, number, number, number][] = [
+    [-25.5, 16.4, 0xfbbf24, 0],
+    [14.2, 16.4, 0xa78bfa, Math.PI],
+    [24.0, -14.0, 0x34d399, -Math.PI / 2],
+    [-45.0, 2.5, 0xfb7185, Math.PI / 2],
+  ];
+  for (const [cx, cz, col, rot] of parkedSpecs) {
+    const pc = createTinyCar(col);
+    pc.position.set(cx, 0, cz);
+    pc.rotation.y = rot;
+    group.add(pc);
+  }
+
   for (const [sx, sz] of [
-    [-4.5, 20.0],
-    [-0.5, 20.2],
-    [3.5, 20.0],
+    [-7.8, 19.6],
+    [3.8, 19.6],
     [-22.5, 20.0],
     [16.0, 20.0],
   ]) {
@@ -670,8 +720,8 @@ export function createCityEnvironment(): CityEnvironmentResult {
   }
   for (const [tx, tz, sc, blossom] of [
     [-23.5, 24.6, 1.05, true],
-    [-5.5, 25.0, 0.95, false],
-    [2.2, 25.4, 1.0, true],
+    [-8.2, 25.0, 0.95, false],
+    [4.4, 25.2, 1.0, true],
     [-36.5, 22.5, 1.0, false],
   ] as [number, number, number, boolean][]) {
     const tr = blossom ? createBlossomTree(sc) : createPuffyTree(sc);

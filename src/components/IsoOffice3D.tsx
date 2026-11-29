@@ -9,9 +9,15 @@ import {
   getSlotUnlockCost,
   getVisibleCatCount,
   getYardSlots,
+  MAX_FLOORS,
 } from '../engine/sim';
 import {
   buildCourierWaypoints,
+  BUILDING_CENTER_X,
+  BUILDING_D,
+  BUILDING_MAX_X,
+  BUILDING_MIN_X,
+  BUILDING_W,
   ELEVATOR_X,
   ELEVATOR_Z_NORTH,
   ELEVATOR_Z_SOUTH,
@@ -23,6 +29,12 @@ import {
   YARD_PAD_D,
   YARD_PAD_W,
 } from '../three/layout';
+import {
+  AnimatedSocialCat,
+  buildFloorAmenityWing,
+  buildFloorWindows,
+  buildRooftopPartyDeck,
+} from '../three/towerAmenities';
 import {
   basicMat,
   CatMeshRig,
@@ -87,7 +99,7 @@ const SHARED_SHAFT_GLASS_MAT = new THREE.MeshToonMaterial({
 
 export interface IsoOffice3DProps {
   state: SimState;
-  viewedFloor: number | 'ALL';
+  viewedFloor: number | 'ALL' | 'ROOFTOP';
   selectedNodeId: string | null;
   selectedSlotId: string | null;
   selectedEdgeId: string | null;
@@ -250,7 +262,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     const unitReachZ = sinY * (frustum * aspect) * 0.5 + cosY * (frustum * 0.5 * 1.58);
     const isTallAllView =
       propsRef.current.viewedFloor === 'ALL' && stateRef.current.floorsUnlocked > 6;
-    const minZoomFloor = isTallAllView ? 0.22 : 0.56;
+    const minZoomFloor = isTallAllView ? 0.19 : 0.52;
     const minZoomForMap = isTallAllView
       ? minZoomFloor
       : Math.max(minZoomFloor, (unitReachX * 2) / mapW, (unitReachZ * 2) / mapD);
@@ -264,8 +276,8 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     const groundShiftX = -Math.sin(c.yaw) * clampedElevY * (34 / 28);
     const groundShiftZ = -Math.cos(c.yaw) * clampedElevY * (34 / 28);
 
-    const minTX = Math.min(-14, TOWN_BOUNDS.minX + reachX - groundShiftX);
-    const maxTX = Math.max(16, TOWN_BOUNDS.maxX - reachX - groundShiftX);
+    const minTX = Math.min(-16, TOWN_BOUNDS.minX + reachX - groundShiftX);
+    const maxTX = Math.max(20, TOWN_BOUNDS.maxX - reachX - groundShiftX);
     const minTZ = Math.min(-12, TOWN_BOUNDS.minZ + reachZ - groundShiftZ);
     const maxTZ = Math.max(12, TOWN_BOUNDS.maxZ - reachZ - groundShiftZ);
 
@@ -310,7 +322,9 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     for (const n of state.nodes) nodeBySlot.set(n.slotId, n);
 
     const visibleFloors =
-      viewedFloor === 'ALL'
+      viewedFloor === 'ROOFTOP'
+        ? []
+        : viewedFloor === 'ALL'
         ? Array.from({ length: state.floorsUnlocked }, (_, i) => i + 1)
         : [Math.min(viewedFloor, state.floorsUnlocked)];
 
@@ -338,8 +352,8 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
         const pos = getSlotWorldPos(slot.slotId);
         const node = nodeBySlot.get(slot.slotId);
         const unlocked = state.unlockedSlots.includes(slot.slotId);
-        const tagZ = pos.isNorthRow ? pos.z - 3.6 : pos.z + 3.35;
-        const tagY = pos.isNorthRow ? pos.y + 2.55 : pos.y + 0.45;
+        const tagZ = pos.isNorthRow ? pos.z - 3.95 : pos.z + 3.75;
+        const tagY = pos.isNorthRow ? pos.y + 2.7 : pos.y + 0.45;
         items.push({
           key: `slot:${slot.slotId}`,
           worldPos: new THREE.Vector3(pos.x, tagY, tagZ),
@@ -400,6 +414,10 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     couriers: AnimatedCourier[];
     moverCats: AnimatedMoverCat[];
     ambientCats: AmbientCat[];
+    socialCats: AnimatedSocialCat[];
+    rooftopPoolWater: THREE.Mesh | null;
+    rooftopFloaties: THREE.Object3D[];
+    rooftopBulbs: THREE.Mesh[];
     spinners: THREE.Object3D[];
     elevatorCars: THREE.Mesh[];
   } | null>(null);
@@ -407,16 +425,21 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
   // Center camera smoothly when switching viewedFloor
   useEffect(() => {
     const c = camCtrlRef.current;
-    if (viewedFloor === 'ALL') {
+    if (viewedFloor === 'ROOFTOP') {
+      c.targetX = BUILDING_CENTER_X;
+      c.targetY = stateRef.current.floorsUnlocked * FLOOR_HEIGHT + 1.2;
+      c.targetZ = 0.0;
+      c.zoom = 0.86;
+    } else if (viewedFloor === 'ALL') {
       const fCount = stateRef.current.floorsUnlocked;
-      const midY = ((fCount - 1) * FLOOR_HEIGHT) / 2 + 1.5;
-      c.targetX = -1.5;
+      const midY = ((fCount - 1) * FLOOR_HEIGHT) / 2 + 1.8;
+      c.targetX = 0.2;
       c.targetY = midY;
       c.targetZ = 0.2;
-      c.zoom = Math.max(0.24, Math.min(0.95, 5.2 / Math.max(5.5, fCount + 1.8)));
+      c.zoom = Math.max(0.2, Math.min(0.92, 4.9 / Math.max(5.5, fCount + 2.0)));
     } else {
-      c.targetY = (viewedFloor - 1) * FLOOR_HEIGHT + 1.2;
-      c.targetX = viewedFloor === 1 ? -3.0 : 1.2;
+      c.targetY = (viewedFloor - 1) * FLOOR_HEIGHT + 1.3;
+      c.targetX = viewedFloor === 1 ? -1.8 : BUILDING_CENTER_X;
       c.targetZ = 0.2;
     }
     clampCamera();
@@ -463,15 +486,15 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     scene.add(hemi);
 
     const sun = new THREE.DirectionalLight(0xfffaf0, 1.25);
-    sun.position.set(56, 155, 50);
+    sun.position.set(62, 185, 56);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -52;
-    sun.shadow.camera.right = 52;
-    sun.shadow.camera.top = 84;
-    sun.shadow.camera.bottom = -52;
+    sun.shadow.camera.left = -56;
+    sun.shadow.camera.right = 56;
+    sun.shadow.camera.top = 104;
+    sun.shadow.camera.bottom = -56;
     sun.shadow.camera.near = 10;
-    sun.shadow.camera.far = 280;
+    sun.shadow.camera.far = 330;
     sun.shadow.bias = -0.0005;
     scene.add(sun);
 
@@ -491,14 +514,14 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     grass.receiveShadow = true;
     campusBuild.add(grass);
 
-    // Sunny cream-peach sidewalk around expanded building & outdoor yard
-    const sidewalk = inkedBox(42, 0.14, 20.4, 0xffe8cb, false, true);
-    sidewalk.position.set(-4.5, -0.06, 0.0);
+    // Sunny cream-peach sidewalk around expanded building, amenity wing & outdoor yard
+    const sidewalk = inkedBox(46.0, 0.14, 21.0, 0xffe8cb, false, true);
+    sidewalk.position.set(-4.6, -0.06, 0.0);
     campusBuild.add(sidewalk);
 
     // Clean bright concrete industrial yard slab (West Lot)
-    const yardSlab = inkedBox(12.6, 0.16, 16.4, 0xebe8e1, false, true);
-    yardSlab.position.set(-16.9, -0.02, 0.0);
+    const yardSlab = inkedBox(11.6, 0.16, 16.6, 0xebe8e1, false, true);
+    yardSlab.position.set(-18.45, -0.02, 0.0);
     campusBuild.add(yardSlab);
 
     // Front asphalt street extending past TOWN_BOUNDS (dashes skip every cross-street intersection!)
@@ -514,14 +537,13 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       campusBuild.add(dash);
     }
 
-    // Campus edge trees framing the office & yard (all clear of West Annex, East Road, and Paw Park!)
+    // Campus edge trees framing the office & yard (all clear of expanded Amenity Wing, West Annex & roads!)
     const treeCoords: [number, number, number][] = [
       [-38.2, -7.8, 1.05],
       [-38.4, 1.5, 0.95],
       [-38.0, 8.2, 1.0],
       [-28.5, -11.4, 1.0],
-      [16.8, -5.8, 1.0],
-      [16.8, 5.2, 0.95],
+      [14.6, -11.4, 1.0],
     ];
     for (const [tx, tz, sc] of treeCoords) {
       const tree = createPuffyTree(sc);
@@ -561,6 +583,10 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       couriers: [],
       moverCats: [],
       ambientCats: [],
+      socialCats: [],
+      rooftopPoolWater: null,
+      rooftopFloaties: [],
+      rooftopBulbs: [],
       spinners: [],
       elevatorCars: [],
     };
@@ -828,11 +854,12 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
           sp.rotation.z += dt * 1.8 * (simMult || 0.3);
         }
 
-        // Animate Twin Glass Elevator cars gliding smoothly on counter-balanced schedules!
+        // Animate Twin Glass Elevator cars gliding smoothly (all the way up to the 20F Rooftop Party Deck!)
         if (ctx.elevatorCars.length > 0 && st.floorsUnlocked > 1) {
-          const maxH = (st.floorsUnlocked - 1) * FLOOR_HEIGHT;
+          const roofExtra = st.floorsUnlocked >= MAX_FLOORS ? FLOOR_HEIGHT : 0;
+          const maxH = (st.floorsUnlocked - 1) * FLOOR_HEIGHT + roofExtra;
           ctx.elevatorCars.forEach((car, idx) => {
-            const phase = idx === 0 ? t * 0.55 : t * 0.55 + Math.PI;
+            const phase = idx === 0 ? t * 0.52 : t * 0.52 + Math.PI;
             const elevProgress = (Math.sin(phase) + 1) * 0.5;
             car.position.y = 1.05 + elevProgress * maxH;
           });
@@ -993,6 +1020,47 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
           ac.rig.rightLeg.rotation.x = -Math.sin(step) * 0.55;
           ac.rig.tail.rotation.y = Math.sin(t * 6) * 0.4;
         }
+
+        // Animate Amenity Room & 20th-Floor Rooftop Party cats!
+        for (const sc of ctx.socialCats) {
+          const p = t * 5.0 + sc.phase;
+          if (sc.mode === 'PARTY') {
+            sc.rig.body.position.y = 0.08 + Math.abs(Math.sin(p * 1.45)) * 0.16;
+            sc.rig.body.rotation.z = Math.sin(p * 1.1) * 0.14;
+            sc.rig.leftPaw.position.y = 0.36 + Math.abs(Math.sin(p * 1.45)) * 0.22;
+            sc.rig.rightPaw.position.y = 0.36 + Math.abs(Math.cos(p * 1.45)) * 0.22;
+            sc.rig.tail.rotation.y = Math.sin(p * 1.6) * 0.6;
+          } else if (sc.mode === 'BARISTA') {
+            sc.rig.body.position.y = 0.08 + Math.abs(Math.sin(p * 0.9)) * 0.05;
+            sc.rig.leftPaw.position.y = 0.28 + Math.max(0, Math.sin(p * 1.8)) * 0.1;
+            sc.rig.rightPaw.position.y = 0.28 + Math.max(0, Math.sin(p * 1.8 + 1.5)) * 0.1;
+            sc.rig.tail.rotation.y = Math.sin(p * 0.8) * 0.35;
+          } else if (sc.mode === 'CHAT') {
+            sc.rig.body.position.y = 0.08 + Math.abs(Math.sin(p * 0.7)) * 0.04;
+            sc.rig.body.rotation.z = Math.sin(p * 0.65) * 0.06;
+            sc.rig.tail.rotation.y = Math.sin(p * 0.9) * 0.4;
+          } else {
+            // LOUNGE
+            sc.rig.body.position.y = 0.08 + Math.sin(p * 0.45) * 0.02;
+            sc.rig.body.rotation.z = 0.08 + Math.sin(p * 0.35) * 0.03;
+            sc.rig.tail.rotation.y = Math.sin(p * 0.5) * 0.35;
+          }
+        }
+
+        // Gentle sparkling infinity pool shimmer, bobbing flamingo/duck floaties & pulsing party lights!
+        if (ctx.rooftopPoolWater) {
+          ctx.rooftopPoolWater.position.y =
+            st.floorsUnlocked * FLOOR_HEIGHT + 0.36 + Math.sin(t * 2.6) * 0.035;
+        }
+        ctx.rooftopFloaties.forEach((fl, idx) => {
+          fl.position.y =
+            st.floorsUnlocked * FLOOR_HEIGHT + 0.55 + Math.sin(t * 2.2 + idx * 2.1) * 0.06;
+          fl.rotation.y = Math.sin(t * 0.6 + idx * 1.7) * 0.35;
+        });
+        ctx.rooftopBulbs.forEach((bulb, idx) => {
+          const pulse = 0.86 + 0.26 * Math.sin(t * 4.5 + idx * 0.8);
+          bulb.scale.setScalar(pulse);
+        });
       }
 
       renderer.render(scene, camera);
@@ -1064,6 +1132,10 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     ctx.couriers = [];
     ctx.moverCats = [];
     ctx.ambientCats = [];
+    ctx.socialCats = [];
+    ctx.rooftopPoolWater = null;
+    ctx.rooftopFloaties = [];
+    ctx.rooftopBulbs = [];
     ctx.spinners = [];
     ctx.elevatorCars = [];
 
@@ -1079,63 +1151,101 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     const staticBuild = new THREE.Group();
 
     const visibleFloors =
-      viewedFloor === 'ALL'
+      viewedFloor === 'ROOFTOP'
+        ? []
+        : viewedFloor === 'ALL'
         ? Array.from({ length: st.floorsUnlocked }, (_, i) => i + 1)
         : [Math.min(viewedFloor, st.floorsUnlocked)];
 
-    // If viewing Floor 2+ in single-floor cutaway, render a cute exterior building facade below it
-    if (viewedFloor !== 'ALL' && viewedFloor > 1) {
-      const lowerH = (viewedFloor - 1) * FLOOR_HEIGHT;
-      const towerBase = inkedBox(22.4, lowerH, 16.2, 0xfff0a3, true, true);
-      towerBase.position.set(1.4, lowerH / 2 - 0.1, 0.0);
+    // If viewing Floor 2+ cutaway OR the 20F Rooftop Party Deck, render a sunlit windowed facade below it!
+    const facadeFloors =
+      viewedFloor === 'ROOFTOP'
+        ? st.floorsUnlocked
+        : viewedFloor !== 'ALL' && viewedFloor > 1
+        ? viewedFloor - 1
+        : 0;
+
+    if (facadeFloors > 0) {
+      const lowerH = facadeFloors * FLOOR_HEIGHT;
+      const towerBase = inkedBox(BUILDING_W, lowerH, BUILDING_D, 0xfff0a3, true, true);
+      towerBase.position.set(BUILDING_CENTER_X, lowerH / 2 - 0.1, 0.0);
       staticBuild.add(towerBase);
 
-      for (let lf = 0; lf < viewedFloor - 1; lf++) {
-        const wy = lf * FLOOR_HEIGHT + 2.4;
-        for (let wx = -7.0; wx <= 9.8; wx += 4.2) {
-          const win = inkedBox(2.5, 1.6, 0.12, 0xbbe1f4, false, true);
-          win.position.set(wx, wy, 8.12);
-          staticBuild.add(win);
+      for (let lf = 0; lf < facadeFloors; lf++) {
+        const wy = lf * FLOOR_HEIGHT + 2.6;
+        // Crisp floor cornice trim band
+        const band = inkedBox(BUILDING_W + 0.25, 0.24, BUILDING_D + 0.25, 0xfffdf5, false, true);
+        band.position.set(BUILDING_CENTER_X, (lf + 1) * FLOOR_HEIGHT - 0.12, 0);
+        staticBuild.add(band);
+
+        // Framed South facade windows
+        for (const wx of [-7.4, 0.4, 8.2, 14.2]) {
+          const wW = wx > 12 ? 2.6 : 4.2;
+          const frame = inkedBox(wW + 0.24, 1.85, 0.12, 0xffffff, false, false);
+          frame.position.set(wx, wy, BUILDING_D / 2 + 0.04);
+          const win = inkedBox(wW, 1.55, 0.16, 0xa5e4ff, false, false);
+          win.position.set(wx, wy, BUILDING_D / 2 + 0.06);
+          staticBuild.add(frame, win);
+        }
+        // Framed West & East facade windows
+        for (const wz of [-5.4, 5.4]) {
+          const winW = inkedBox(0.16, 1.55, 3.4, 0xa5e4ff, false, false);
+          winW.position.set(BUILDING_MIN_X - 0.05, wy, wz);
+          const winE = inkedBox(0.16, 1.55, 3.4, 0xa5e4ff, false, false);
+          winE.position.set(BUILDING_MAX_X + 0.05, wy, wz);
+          staticBuild.add(winW, winE);
         }
       }
     }
 
-    // --- BUILD VISIBLE OFFICE FLOORS ---
+    // --- BUILD VISIBLE OFFICE FLOORS (EXPANDED ROOMS + WINDOWS + EAST AMENITY WING!) ---
     for (const f of visibleFloors) {
       const fy = (f - 1) * FLOOR_HEIGHT;
       const floorGroup = new THREE.Group();
       staticBuild.add(floorGroup);
 
-      const slab = inkedBox(22.6, 0.35, 16.4, 0xfff0a3, true, true);
-      slab.position.set(1.4, fy - 0.18, 0.0);
+      const slab = inkedBox(BUILDING_W + 0.2, 0.36, BUILDING_D + 0.2, 0xfff0a3, true, true);
+      slab.position.set(BUILDING_CENTER_X, fy - 0.18, 0.0);
       floorGroup.add(slab);
 
-      const hall = inkedBox(21.8, 0.08, 3.1, 0xffd7ab, false, true);
-      hall.position.set(1.3, fy + 0.02, HALLWAY_Z);
-      const elevLanding = inkedBox(1.4, 0.08, 4.9, 0xffe0ba, false, true);
-      elevLanding.position.set(12.0, fy + 0.025, HALLWAY_Z);
+      const hall = inkedBox(BUILDING_W - 0.7, 0.08, 3.85, 0xffd7ab, false, true);
+      hall.position.set(BUILDING_CENTER_X, fy + 0.02, HALLWAY_Z);
+      const elevLanding = inkedBox(1.55, 0.08, 5.1, 0xffe0ba, false, true);
+      elevLanding.position.set(BUILDING_MAX_X - 0.55, fy + 0.025, HALLWAY_Z);
       floorGroup.add(hall, elevLanding);
 
-      const backWallN = inkedBox(22.4, 2.6, 0.34, 0xa8e6dc, true, true);
-      backWallN.position.set(1.4, fy + 1.3, -8.0);
-      const capN = inkedBox(22.5, 0.16, 0.42, 0xffffff, false, true);
-      capN.position.set(1.4, fy + 2.65, -8.0);
+      const backWallN = inkedBox(BUILDING_W, 2.75, 0.34, 0xa8e6dc, true, true);
+      backWallN.position.set(BUILDING_CENTER_X, fy + 1.38, -BUILDING_D / 2 + 0.17);
+      const capN = inkedBox(BUILDING_W + 0.16, 0.16, 0.44, 0xffffff, false, true);
+      capN.position.set(BUILDING_CENTER_X, fy + 2.8, -BUILDING_D / 2 + 0.17);
       floorGroup.add(backWallN, capN);
 
-      const backWallW1 = inkedBox(0.34, 2.6, 6.5, 0xa8e6dc, true, true);
-      backWallW1.position.set(-9.75, fy + 1.3, -4.8);
-      const backWallW2 = inkedBox(0.34, 2.6, 6.5, 0xa8e6dc, true, true);
-      backWallW2.position.set(-9.75, fy + 1.3, 4.8);
+      const backWallW1 = inkedBox(0.34, 2.75, 7.1, 0xa8e6dc, true, true);
+      backWallW1.position.set(BUILDING_MIN_X + 0.17, fy + 1.38, -5.35);
+      const backWallW2 = inkedBox(0.34, 2.75, 7.1, 0xa8e6dc, true, true);
+      backWallW2.position.set(BUILDING_MIN_X + 0.17, fy + 1.38, 5.35);
       floorGroup.add(backWallW1, backWallW2);
 
-      const frontLip = inkedBox(22.4, 0.5, 0.28, 0xfff0a3, true, true);
-      frontLip.position.set(1.4, fy + 0.25, 8.0);
+      const frontLip = inkedBox(BUILDING_W, 0.52, 0.28, 0xfff0a3, true, true);
+      frontLip.position.set(BUILDING_CENTER_X, fy + 0.26, BUILDING_D / 2 - 0.14);
       floorGroup.add(frontLip);
 
-      const rug = inkedBox(2.4, 0.05, 2.2, 0x95d5b2, false, true);
-      rug.position.set(-8.1, fy + 0.07, HALLWAY_Z);
+      // Framed sunlit glass windows along North, West & South exterior walls!
+      floorGroup.add(buildFloorWindows(fy));
+
+      // Non-production Character Amenity Wing (Meeting Room / Espresso Bar / Break Room / Lobby / Zen Tea)
+      const includeSocialCats = viewedFloor !== 'ALL' || f === 1 || f >= st.floorsUnlocked - 3;
+      const amenity = buildFloorAmenityWing(f, fy, includeSocialCats);
+      floorGroup.add(amenity.staticGroup);
+      for (const sc of amenity.cats) {
+        ctx.dynamicGroup.add(sc.rig.group);
+        ctx.socialCats.push(sc);
+      }
+
+      const rug = inkedBox(2.5, 0.05, 2.4, 0x95d5b2, false, true);
+      rug.position.set(-9.5, fy + 0.07, HALLWAY_Z);
       const plantLobby = createPottedPlant();
-      plantLobby.position.set(-8.9, fy + 0.08, -1.15);
+      plantLobby.position.set(-10.4, fy + 0.08, -1.45);
       floorGroup.add(rug, plantLobby);
 
       // Silly ambient hallway cats strolling around!
@@ -1145,11 +1255,11 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       ctx.ambientCats.push({
         rig: ambRig,
         floorY: fy + 0.08,
-        minX: -7.8,
-        maxX: 10.6,
-        z: HALLWAY_Z + (f % 2 === 0 ? 0.4 : -0.4),
+        minX: -9.8,
+        maxX: 15.1,
+        z: HALLWAY_Z + (f % 2 === 0 ? 0.5 : -0.5),
         t: (f * 0.37) % 1,
-        speed: 0.08,
+        speed: 0.075,
         dir: 1,
       });
 
@@ -1187,16 +1297,18 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
           salesRug.position.y = 0.11;
           roomGroup.add(salesRug);
           const sign = inkedBox(2.4, 0.9, 0.1, 0x1e293b);
-          sign.position.set(0, 1.55, pos.isNorthRow ? -2.8 : 2.8);
+          sign.rotation.y = Math.PI / 2;
+          sign.position.set(-ROOM_W / 2 + 0.18, 1.32, 0);
           const ticker = new THREE.Mesh(
             new THREE.PlaneGeometry(2.1, 0.6),
             basicMat(0x4ade80, THREE.DoubleSide)
           );
-          ticker.position.set(0, 1.55, pos.isNorthRow ? -2.74 : 2.74);
+          ticker.rotation.y = Math.PI / 2;
+          ticker.position.set(-ROOM_W / 2 + 0.24, 1.32, 0);
           roomGroup.add(sign, ticker);
         } else if (bp?.kind === 'PROCESSOR') {
           const stripe = inkedBox(2.4, 0.03, 0.24, 0xf59e0b, false, false);
-          stripe.position.set(0, 0.11, pos.isNorthRow ? 2.55 : -2.55);
+          stripe.position.set(0, 0.11, pos.isNorthRow ? 2.95 : -2.95);
           roomGroup.add(stripe);
         }
 
@@ -1215,10 +1327,10 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
 
         const hallSideZ = pos.isNorthRow ? ROOM_D / 2 : -ROOM_D / 2;
         const wallH = pos.isNorthRow ? 1.65 : 0.72;
-        const doorSegL = inkedBox(2.35, wallH, 0.2, 0xa8e6dc, true, true);
-        doorSegL.position.set(-2.125, wallH / 2, hallSideZ);
-        const doorSegR = inkedBox(2.35, wallH, 0.2, 0xa8e6dc, true, true);
-        doorSegR.position.set(2.125, wallH / 2, hallSideZ);
+        const doorSegL = inkedBox(2.6, wallH, 0.2, 0xa8e6dc, true, true);
+        doorSegL.position.set(-2.4, wallH / 2, hallSideZ);
+        const doorSegR = inkedBox(2.6, wallH, 0.2, 0xa8e6dc, true, true);
+        doorSegR.position.set(2.4, wallH / 2, hallSideZ);
         roomGroup.add(doorSegL, doorSegR);
 
         // Room interior contents (static furniture -> roomGroup/staticBuild, animated cats -> dynamicGroup!)
@@ -1265,12 +1377,12 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
         } else if (bp) {
           const catCount = getVisibleCatCount(node);
           const deskSlots: [number, number][] = [
-            [-2.05, -1.45],
-            [0.0, -1.45],
-            [2.05, -1.45],
-            [-2.05, 1.35],
-            [0.0, 1.35],
-            [2.05, 1.35],
+            [-2.3, -1.65],
+            [0.0, -1.65],
+            [2.3, -1.65],
+            [-2.3, 1.55],
+            [0.0, 1.55],
+            [2.3, 1.55],
           ];
           const rotY = pos.isNorthRow ? 0 : Math.PI;
           for (let i = 0; i < catCount; i++) {
@@ -1301,51 +1413,67 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
 
           if (node.level >= 2) {
             const plant = createPottedPlant();
-            plant.position.set(2.75, 0.1, -2.4);
+            plant.position.set(3.05, 0.1, -2.75);
             roomGroup.add(plant);
           }
           if (node.level >= 3 && bp.kind !== 'SELLER') {
-            const board = inkedBox(2.2, 1.15, 0.1, 0xfffdf8);
-            board.position.set(0, 1.4, pos.isNorthRow ? -2.8 : 2.8);
+            const board = inkedBox(2.2, 1.1, 0.1, 0xfffdf8);
+            board.rotation.y = Math.PI / 2;
+            board.position.set(-ROOM_W / 2 + 0.18, 1.28, 0);
             const chart = new THREE.Mesh(
-              new THREE.PlaneGeometry(1.75, 0.8),
+              new THREE.PlaneGeometry(1.75, 0.75),
               basicMat(bp.color, THREE.DoubleSide)
             );
-            chart.position.set(0, 1.4, pos.isNorthRow ? -2.74 : 2.74);
+            chart.rotation.y = Math.PI / 2;
+            chart.position.set(-ROOM_W / 2 + 0.24, 1.28, 0);
             roomGroup.add(board, chart);
           }
         }
       }
     }
 
-    // --- TWIN GLASS ELEVATOR SHAFTS AT EAST END OF HALLWAY ---
-    const totalShaftH = Math.max(1, st.floorsUnlocked) * FLOOR_HEIGHT;
+    // --- 20TH-FLOOR ROOFTOP SKY-BAR & POOL PARTY DECK! ---
+    const hasRooftop = st.floorsUnlocked >= MAX_FLOORS;
+    if (hasRooftop && (viewedFloor === 'ALL' || viewedFloor === 'ROOFTOP')) {
+      const roofY = st.floorsUnlocked * FLOOR_HEIGHT;
+      const rooftop = buildRooftopPartyDeck(roofY);
+      staticBuild.add(rooftop.staticGroup);
+      ctx.dynamicGroup.add(rooftop.dynamicGroup);
+      ctx.socialCats.push(...rooftop.partyCats);
+      ctx.rooftopPoolWater = rooftop.poolWater;
+      ctx.rooftopFloaties = rooftop.floaties;
+      ctx.rooftopBulbs = rooftop.partyBulbs;
+    }
+
+    // --- TWIN GLASS ELEVATOR SHAFTS AT EAST END OF HALLWAY (EXTEND TO ROOFTOP AT 20F!) ---
+    const totalShaftH = Math.max(1, st.floorsUnlocked) * FLOOR_HEIGHT + (hasRooftop ? 3.5 : 0);
     const elevatorZs = [ELEVATOR_Z_NORTH, ELEVATOR_Z_SOUTH];
     const carColors = [0xfef08a, 0xa7f3d0];
+    const shaftCenterX = ELEVATOR_X + 0.45; // 17.25 -> cleanly clear of East Ave curb (18.3)!
 
-    const bankRoof = inkedBox(2.25, 0.26, 5.05, 0x9ec4be);
-    bankRoof.position.set(ELEVATOR_X + 0.5, totalShaftH + 0.12, HALLWAY_Z);
+    const bankRoof = inkedBox(2.05, 0.26, 5.05, 0x9ec4be);
+    bankRoof.position.set(shaftCenterX, totalShaftH + 0.12, HALLWAY_Z);
     const dividerPillar = inkedBox(0.32, totalShaftH, 0.32, 0x94a3b8);
-    dividerPillar.position.set(ELEVATOR_X + 0.5, totalShaftH / 2, HALLWAY_Z);
+    dividerPillar.position.set(shaftCenterX, totalShaftH / 2, HALLWAY_Z);
     staticBuild.add(bankRoof, dividerPillar);
 
     elevatorZs.forEach((ez, idx) => {
       const shaftGlass = new THREE.Mesh(
-        new THREE.BoxGeometry(2.05, totalShaftH, 2.15),
+        new THREE.BoxGeometry(1.85, totalShaftH, 2.15),
         SHARED_SHAFT_GLASS_MAT
       );
-      shaftGlass.position.set(ELEVATOR_X + 0.5, totalShaftH / 2, ez);
+      shaftGlass.position.set(shaftCenterX, totalShaftH / 2, ez);
 
-      const motorCap = inkedBox(1.5, 0.42, 1.5, 0xcbd5e1);
-      motorCap.position.set(ELEVATOR_X + 0.5, totalShaftH + 0.44, ez);
+      const motorCap = inkedBox(1.4, 0.42, 1.5, 0xcbd5e1);
+      motorCap.position.set(shaftCenterX, totalShaftH + 0.44, ez);
       staticBuild.add(motorCap);
 
-      const elevCar = inkedBox(1.6, 1.9, 1.65, carColors[idx], false, true);
+      const elevCar = inkedBox(1.5, 1.9, 1.65, carColors[idx], false, true);
       const initY =
         idx === 1 && st.floorsUnlocked > 1
           ? 1.05 + (st.floorsUnlocked - 1) * FLOOR_HEIGHT
           : 1.05;
-      elevCar.position.set(ELEVATOR_X + 0.5, initY, ez);
+      elevCar.position.set(shaftCenterX, initY, ez);
 
       ctx.dynamicGroup.add(shaftGlass, elevCar);
       ctx.elevatorCars.push(elevCar);
@@ -1355,12 +1483,12 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
     if (viewedFloor === 1 || viewedFloor === 'ALL') {
       const yardExp = st.yardExpansions ?? 1;
       if (yardExp >= 2) {
-        const annexSidewalk = inkedBox(14.5, 0.13, 20.4, 0xffe8cb, false, true);
-        annexSidewalk.position.set(-30.5, -0.065, 0.0);
-        const annexSlab = inkedBox(12.8, 0.16, 16.4, 0xebe8e1, false, true);
-        annexSlab.position.set(-29.5, -0.02, 0.0);
-        const connector = inkedBox(1.8, 0.15, 16.0, 0xe2ddd4, false, false);
-        connector.position.set(-23.2, -0.025, 0.0);
+        const annexSidewalk = inkedBox(13.6, 0.13, 21.0, 0xffe8cb, false, true);
+        annexSidewalk.position.set(-31.2, -0.065, 0.0);
+        const annexSlab = inkedBox(11.6, 0.16, 16.6, 0xebe8e1, false, true);
+        annexSlab.position.set(-30.05, -0.02, 0.0);
+        const connector = inkedBox(1.8, 0.15, 16.2, 0xe2ddd4, false, false);
+        connector.position.set(-24.25, -0.025, 0.0);
         staticBuild.add(annexSidewalk, annexSlab, connector);
       }
 
@@ -1558,7 +1686,9 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       : null;
 
     const visibleFloors =
-      viewedFloor === 'ALL'
+      viewedFloor === 'ROOFTOP'
+        ? []
+        : viewedFloor === 'ALL'
         ? Array.from({ length: st.floorsUnlocked }, (_, i) => i + 1)
         : [Math.min(viewedFloor, st.floorsUnlocked)];
 
@@ -1640,16 +1770,27 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
 
   const resetCamera = () => {
     camCtrlRef.current = {
-      targetX: viewedFloor === 1 || viewedFloor === 'ALL' ? -3.0 : 1.2,
+      targetX:
+        viewedFloor === 'ROOFTOP'
+          ? BUILDING_CENTER_X
+          : viewedFloor === 1
+          ? -1.8
+          : viewedFloor === 'ALL'
+          ? 0.2
+          : BUILDING_CENTER_X,
       targetY:
-        viewedFloor === 'ALL'
-          ? ((state.floorsUnlocked - 1) * FLOOR_HEIGHT) / 2 + 1.4
-          : (viewedFloor - 1) * FLOOR_HEIGHT + 1.2,
+        viewedFloor === 'ROOFTOP'
+          ? state.floorsUnlocked * FLOOR_HEIGHT + 1.2
+          : viewedFloor === 'ALL'
+          ? ((state.floorsUnlocked - 1) * FLOOR_HEIGHT) / 2 + 1.8
+          : (viewedFloor - 1) * FLOOR_HEIGHT + 1.3,
       targetZ: 0.2,
       zoom:
-        viewedFloor === 'ALL'
-          ? Math.max(0.24, Math.min(0.95, 5.2 / Math.max(5.5, state.floorsUnlocked + 1.8)))
-          : 0.95,
+        viewedFloor === 'ROOFTOP'
+          ? 0.86
+          : viewedFloor === 'ALL'
+          ? Math.max(0.2, Math.min(0.92, 4.9 / Math.max(5.5, state.floorsUnlocked + 2.0)))
+          : 0.88,
       yaw: Math.PI / 4,
     };
     clampCamera();

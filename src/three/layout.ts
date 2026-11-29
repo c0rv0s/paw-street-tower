@@ -1,10 +1,22 @@
 import { getSlotMeta } from '../engine/sim';
 
-export const FLOOR_HEIGHT = 5.0;
-export const ROOM_W = 6.6;
-export const ROOM_D = 6.0;
+export const FLOOR_HEIGHT = 5.4;
+export const ROOM_W = 7.4;
+export const ROOM_D = 6.8;
 export const YARD_PAD_W = 4.6;
 export const YARD_PAD_D = 4.4;
+
+// Expanded building footprint:
+// Production cols at x = -7.4, +0.4, +8.2 (span -11.1 .. +11.9)
+// East Amenity Wing (Meeting Room / Espresso Bar / Break Room) at x = 14.2 (span 12.0 .. 16.4)
+// Twin Glass Elevators at x = 16.95 (span 16.45 .. 18.45 — clear of East Ave!)
+export const BUILDING_MIN_X = -11.35;
+export const BUILDING_MAX_X = 16.45;
+export const BUILDING_CENTER_X = (BUILDING_MIN_X + BUILDING_MAX_X) / 2; // +2.55
+export const BUILDING_W = BUILDING_MAX_X - BUILDING_MIN_X; // 27.8
+export const BUILDING_D = 18.0; // z = -9.0 .. +9.0
+export const AMENITY_CENTER_X = 14.2;
+export const AMENITY_W = 4.3;
 
 export interface SlotWorldPos {
   x: number;
@@ -17,15 +29,15 @@ export interface SlotWorldPos {
 }
 
 export const HALLWAY_Z = 0.0;
-export const ELEVATOR_X = 12.5;
+export const ELEVATOR_X = 16.8;
 export const ELEVATOR_Z = HALLWAY_Z;
 export const ELEVATOR_Z_NORTH = -1.25;
 export const ELEVATOR_Z_SOUTH = 1.25;
-export const LOBBY_DOOR_X = -9.6;
+export const LOBBY_DOOR_X = -11.3;
 export const LOBBY_DOOR_Z = HALLWAY_Z;
 
 /**
- * Maps any slotId ('Y1'..'Y6' or 'F1_R1'..'F6_R6') to its exact 3D world center & doorway.
+ * Maps any slotId ('Y1'..'Y12' or 'F1_R1'..'F20_R6') to its exact 3D world center & doorway.
  */
 export function getSlotWorldPos(slotId: string): SlotWorldPos {
   const meta = getSlotMeta(slotId);
@@ -37,9 +49,9 @@ export function getSlotWorldPos(slotId: string): SlotWorldPos {
     // Wing 1: cols 0 & 1 (LOT 01-06); Wing 2 (West Annex): cols 2 & 3 (LOT 07-12)
     const col = Math.floor(meta.index / 3); // 0, 1, 2, 3
     const row = meta.index % 3; // 0, 1, 2
-    const annexGap = col >= 2 ? 1.2 : 0; // clean paved driving aisle between Wing 1 & West Annex
-    const x = -14.2 - col * 5.4 - annexGap;
-    const z = -5.0 + row * 5.0;
+    const annexGap = col >= 2 ? 1.1 : 0; // clean paved driving aisle between Wing 1 & West Annex
+    const x = -15.8 - col * 5.25 - annexGap;
+    const z = -5.2 + row * 5.2;
     return {
       x,
       y: 0,
@@ -54,8 +66,8 @@ export function getSlotWorldPos(slotId: string): SlotWorldPos {
   // Indoor floor: 6 spacious rooms (index 0..2 = North row, index 3..5 = South row)
   const isNorth = meta.index < 3;
   const col = meta.index % 3; // 0, 1, 2
-  const x = -5.4 + col * 6.8;
-  const z = isNorth ? -4.6 : 4.6;
+  const x = -7.4 + col * 7.8;
+  const z = isNorth ? -5.4 : 5.4;
   const y = (meta.floor - 1) * FLOOR_HEIGHT;
 
   return {
@@ -63,7 +75,7 @@ export function getSlotWorldPos(slotId: string): SlotWorldPos {
     y,
     z,
     doorX: x,
-    doorZ: isNorth ? -1.6 : 1.6,
+    doorZ: isNorth ? -2.0 : 2.0,
     isNorthRow: isNorth,
     isOutdoor: false,
   };
@@ -76,14 +88,15 @@ export function getSlotWorldPos(slotId: string): SlotWorldPos {
 export function buildCourierWaypoints(
   fromSlotId: string,
   toSlotId: string,
-  visibleFloor: number | 'ALL'
+  visibleFloor: number | 'ALL' | 'ROOFTOP'
 ): { x: number; y: number; z: number }[] {
+  if (visibleFloor === 'ROOFTOP') return [];
   const a = getSlotWorldPos(fromSlotId);
   const b = getSlotWorldPos(toSlotId);
   const aFloor = a.isOutdoor ? 1 : Math.round(a.y / FLOOR_HEIGHT) + 1;
   const bFloor = b.isOutdoor ? 1 : Math.round(b.y / FLOOR_HEIGHT) + 1;
 
-  const yardLaneX = -11.3;
+  const yardLaneX = -13.0;
 
   if (aFloor === bFloor) {
     if (visibleFloor !== 'ALL' && visibleFloor !== aFloor) return [];
@@ -131,10 +144,10 @@ export function buildCourierWaypoints(
       pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
     }
     pts.push({ x: a.doorX, y: yA, z: HALLWAY_Z });
-    pts.push({ x: ELEVATOR_X - 0.6, y: yA, z: HALLWAY_Z });
+    pts.push({ x: ELEVATOR_X - 0.7, y: yA, z: HALLWAY_Z });
     pts.push({ x: ELEVATOR_X, y: yA, z: elevZ });
     pts.push({ x: ELEVATOR_X, y: yB, z: elevZ });
-    pts.push({ x: ELEVATOR_X - 0.6, y: yB, z: HALLWAY_Z });
+    pts.push({ x: ELEVATOR_X - 0.7, y: yB, z: HALLWAY_Z });
     if (b.isOutdoor) {
       pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
       pts.push({ x: yardLaneX, y: 0, z: b.doorZ });
@@ -157,7 +170,7 @@ export function buildCourierWaypoints(
     } else {
       pts.push({ x: a.doorX, y: yA, z: HALLWAY_Z });
     }
-    pts.push({ x: ELEVATOR_X - 0.6, y: yA, z: HALLWAY_Z });
+    pts.push({ x: ELEVATOR_X - 0.7, y: yA, z: HALLWAY_Z });
     pts.push({ x: ELEVATOR_X, y: yA, z: elevZ });
     return pts;
   }
@@ -165,7 +178,7 @@ export function buildCourierWaypoints(
   if (visibleFloor === bFloor) {
     const pts = [
       { x: ELEVATOR_X, y: yB, z: elevZ },
-      { x: ELEVATOR_X - 0.6, y: yB, z: HALLWAY_Z },
+      { x: ELEVATOR_X - 0.7, y: yB, z: HALLWAY_Z },
     ];
     if (b.isOutdoor) {
       pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
