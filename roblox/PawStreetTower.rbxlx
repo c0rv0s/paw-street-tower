@@ -1,50 +1,24 @@
-<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
-  <External>null</External>
-  <External>nil</External>
-  <Item class="Workspace" referent="RBX0000000015">
-    <Properties>
-      <string name="Name">Workspace</string>
-      <bool name="StreamingEnabled">false</bool>
-    </Properties>
-    <Item class="Camera" referent="RBX0000000016">
-      <Properties>
-        <string name="Name">Camera</string>
-        <CoordinateFrame name="CFrame">
-          <X>0</X><Y>70</Y><Z>120</Z>
-          <R00>1</R00><R01>0</R01><R02>0</R02>
-          <R10>0</R10><R11>0.866</R11><R12>0.5</R12>
-          <R20>0</R20><R21>-0.5</R21><R22>0.866</R22>
-        </CoordinateFrame>
-        <float name="FieldOfView">70</float>
-      </Properties>
-    </Item>
-    <Item class="Terrain" referent="RBX0000000017">
-      <Properties>
-        <string name="Name">Terrain</string>
-      </Properties>
-    </Item>
-  </Item>
-  <Item class="Lighting" referent="RBX0000000018">
+<roblox version="4">
+  <Item class="Lighting" referent="0">
     <Properties>
       <string name="Name">Lighting</string>
       <float name="Brightness">2.4</float>
       <float name="ClockTime">11.2</float>
       <bool name="GlobalShadows">true</bool>
-      <token name="Technology">3</token>
     </Properties>
   </Item>
-  <Item class="ReplicatedStorage" referent="RBX0000000019">
+  <Item class="ReplicatedStorage" referent="1">
     <Properties>
       <string name="Name">ReplicatedStorage</string>
     </Properties>
-    <Item class="Folder" referent="RBX0000000020">
+    <Item class="Folder" referent="2">
       <Properties>
         <string name="Name">Shared</string>
       </Properties>
-      <Item class="ModuleScript" referent="RBX0000000001">
+      <Item class="ModuleScript" referent="3">
         <Properties>
           <string name="Name">Catalog</string>
-          <ProtectedString name="Source"><![CDATA[--!strict
+          <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Complete Economy, Recipes, Tech Tree, Upgrades & Skyscraper Catalog
 
 local Catalog = {}
@@ -705,13 +679,13 @@ function Catalog.formatMoney(amount: number): string
 end
 
 return Catalog
-]]></ProtectedString>
+]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX0000000002">
+      <Item class="ModuleScript" referent="4">
         <Properties>
           <string name="Name">Layout</string>
-          <ProtectedString name="Source"><![CDATA[--!strict
+          <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Expanded 3D Walkable Stud Layout & 6-Plot Downtown Paw Park Grid
 
 local Catalog = require(script.Parent.Catalog)
@@ -919,13 +893,13 @@ function Layout.buildCourierWaypoints(fromSlotId: string, toSlotId: string): { {
 end
 
 return Layout
-]]></ProtectedString>
+]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX0000000003">
+      <Item class="ModuleScript" referent="5">
         <Properties>
           <string name="Name">Market</string>
-          <ProtectedString name="Source"><![CDATA[--!strict
+          <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Shared Live Commodity Market & Shock Engine
 
 local Catalog = require(script.Parent.Catalog)
@@ -1037,13 +1011,13 @@ function Market.step(
 end
 
 return Market
-]]></ProtectedString>
+]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX0000000004">
+      <Item class="ModuleScript" referent="6">
         <Properties>
           <string name="Name">MonetizationConfig</string>
-          <ProtectedString name="Source"><![CDATA[--!strict
+          <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Roblox Monetization & Retention Config (Gamepasses, Dev Products & 7-Day Daily Streak)
 --
 -- HOW TO GO LIVE (2 minutes on https://create.roblox.com/):
@@ -1249,13 +1223,13 @@ function MonetizationConfig.getDailyStatus(dailyState: any, nowUnix: number): {
 end
 
 return MonetizationConfig
-]]></ProtectedString>
+]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX0000000005">
+      <Item class="ModuleScript" referent="7">
         <Properties>
           <string name="Name">SimEngine</string>
-          <ProtectedString name="Source"><![CDATA[--!strict
+          <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Server-Authoritative Supply-Chain & Arbitrage Simulation Engine (Luau)
 
 local Catalog = require(script.Parent.Catalog)
@@ -2799,19 +2773,19 @@ function SimEngine.deserializeSave(raw: any): any
 end
 
 return SimEngine
-]]></ProtectedString>
+]]></string>
         </Properties>
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="RBX0000000021">
+  <Item class="ServerScriptService" referent="8">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="ModuleScript" referent="RBX0000000006">
+    <Item class="ModuleScript" referent="9">
       <Properties>
         <string name="Name">DataService</string>
-        <ProtectedString name="Source"><![CDATA[--!strict
+        <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Studio-Safe Cloud DataStore Persistence
 
 local DataStoreService = game:GetService("DataStoreService")
@@ -2871,14 +2845,14 @@ function DataService.savePlayer(userId: number, payload: any): boolean
 end
 
 return DataService
-]]></ProtectedString>
+]]></string>
       </Properties>
     </Item>
-    <Item class="Script" referent="RBX0000000007">
+    <Item class="Script" referent="10">
       <Properties>
         <string name="Name">Main</string>
-        <bool name="Disabled">false</bool>
-        <ProtectedString name="Source"><![CDATA[--!strict
+        <token name="RunContext">0</token>
+        <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Multiplayer Server Entrypoint (Shared Live Market + Per-Player 20-Floor Towers)
 
 local Players = game:GetService("Players")
@@ -3300,13 +3274,13 @@ task.spawn(function()
 		end
 	end
 end)
-]]></ProtectedString>
+]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="RBX0000000008">
+    <Item class="ModuleScript" referent="11">
       <Properties>
         <string name="Name">MonetizationService</string>
-        <ProtectedString name="Source"><![CDATA[--!strict
+        <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Production-Safe Roblox MarketplaceService (Gamepasses + Idempotent Dev Product Receipts)
 
 local MarketplaceService = game:GetService("MarketplaceService")
@@ -3493,13 +3467,13 @@ function MonetizationService.promptProduct(player: Player, sess: any, productKey
 end
 
 return MonetizationService
-]]></ProtectedString>
+]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="RBX0000000009">
+    <Item class="ModuleScript" referent="12">
       <Properties>
         <string name="Name">TowerPhysicalBuilder</string>
-        <ProtectedString name="Source"><![CDATA[--!strict
+        <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Expanded Walkable 20-Floor Skyscraper, Windows, Amenity Wing & Rooftop Party Builder
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -4333,13 +4307,13 @@ function TowerPhysicalBuilder.updateBillboards(plotFolder: Folder, state: any)
 end
 
 return TowerPhysicalBuilder
-]]></ProtectedString>
+]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="RBX0000000010">
+    <Item class="ModuleScript" referent="13">
       <Properties>
         <string name="Name">WorldBuilder</string>
-        <ProtectedString name="Source"><![CDATA[--!strict
+        <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Lush Pastel Downtown City, Central Paw Park & 6-Plot Neighborhood Builder
 
 local Lighting = game:GetService("Lighting")
@@ -5219,28 +5193,22 @@ function WorldBuilder.buildWorld(): Folder
 end
 
 return WorldBuilder
-]]></ProtectedString>
+]]></string>
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterGui" referent="RBX0000000022">
-    <Properties>
-      <string name="Name">StarterGui</string>
-    </Properties>
-  </Item>
-  <Item class="StarterPlayer" referent="RBX0000000023">
+  <Item class="StarterPlayer" referent="14">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="RBX0000000024">
+    <Item class="StarterPlayerScripts" referent="15">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="RBX0000000011">
+      <Item class="LocalScript" referent="16">
         <Properties>
           <string name="Name">CameraController</string>
-          <bool name="Disabled">false</bool>
-          <ProtectedString name="Source"><![CDATA[--!strict
+          <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Dual Isometric Tycoon Camera + Walkable Avatar Toggle & 3D Room Selection
 
 local Players = game:GetService("Players")
@@ -5511,14 +5479,13 @@ RunService.RenderStepped:Connect(function(dt: number)
 	camera.FieldOfView = 26
 	camera.CFrame = CFrame.lookAt(worldTarget + offset, worldTarget)
 end)
-]]></ProtectedString>
+]]></string>
         </Properties>
       </Item>
-      <Item class="LocalScript" referent="RBX0000000012">
+      <Item class="LocalScript" referent="17">
         <Properties>
           <string name="Name">CatAnimator</string>
-          <bool name="Disabled">false</bool>
-          <ProtectedString name="Source"><![CDATA[--!strict
+          <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — 60 FPS Client Cat Animator, Elevators, Cutaway & Pastel Traffic
 
 local Players = game:GetService("Players")
@@ -6167,13 +6134,13 @@ RunService.RenderStepped:Connect(function(dt: number)
 end)
 
 local _ = localPlayer
-]]></ProtectedString>
+]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX0000000013">
+      <Item class="ModuleScript" referent="18">
         <Properties>
           <string name="Name">ClientState</string>
-          <ProtectedString name="Source"><![CDATA[--!strict
+          <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Shared Client Reactive Store & Action Dispatcher
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -6284,14 +6251,13 @@ ToastRE.OnClientEvent:Connect(function(msg: string, isGood: boolean)
 end)
 
 return ClientState
-]]></ProtectedString>
+]]></string>
         </Properties>
       </Item>
-      <Item class="LocalScript" referent="RBX0000000014">
+      <Item class="LocalScript" referent="19">
         <Properties>
           <string name="Name">HudController</string>
-          <bool name="Disabled">false</bool>
-          <ProtectedString name="Source"><![CDATA[--!strict
+          <string name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Sunlit Pastel Roblox ScreenGui HUD, Room Inspector, Markets & Modals
 
 local Players = game:GetService("Players")
@@ -7436,14 +7402,16 @@ ClientState.onSelect(function()
 	lastInspKey = ""
 	refreshInspector()
 end)
-]]></ProtectedString>
+]]></string>
         </Properties>
       </Item>
     </Item>
   </Item>
-  <Item class="SoundService" referent="RBX0000000025">
+  <Item class="Workspace" referent="20">
     <Properties>
-      <string name="Name">SoundService</string>
+      <string name="Name">Workspace</string>
+      <bool name="NeedsPivotMigration">false</bool>
+      <bool name="StreamingEnabled">false</bool>
     </Properties>
   </Item>
 </roblox>

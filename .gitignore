@@ -4,3 +4,5 @@ dist
 *.log
 *.rbxlx.lock
 paw-street-tower-gameplay.mp4
+.env.local
+.env
