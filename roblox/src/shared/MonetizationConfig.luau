@@ -41,7 +41,7 @@ export type DevProductDef = {
 MonetizationConfig.GAMEPASSES = {
 	{
 		key = "DOUBLE_PROFIT",
-		id = 0, -- Paste your Creator Hub Pass ID here!
+		id = 2100188175,
 		name = "2x Profit Boost",
 		robux = 299,
 		icon = "💰",
@@ -50,7 +50,7 @@ MonetizationConfig.GAMEPASSES = {
 	},
 	{
 		key = "TURBO_COURIERS",
-		id = 0, -- Paste your Creator Hub Pass ID here!
+		id = 2099162357,
 		name = "Turbo Couriers",
 		robux = 199,
 		icon = "⚡",
@@ -59,7 +59,7 @@ MonetizationConfig.GAMEPASSES = {
 	},
 	{
 		key = "VIP_CEO",
-		id = 0, -- Paste your Creator Hub Pass ID here!
+		id = 2099900241,
 		name = "VIP CEO Club",
 		robux = 399,
 		icon = "👑",
@@ -68,7 +68,7 @@ MonetizationConfig.GAMEPASSES = {
 	},
 	{
 		key = "GOLDEN_CATS",
-		id = 0, -- Paste your Creator Hub Pass ID here!
+		id = 2100062227,
 		name = "Golden Cat Staff",
 		robux = 149,
 		icon = "✨",
@@ -83,7 +83,7 @@ MonetizationConfig.GAMEPASSES = {
 MonetizationConfig.DEV_PRODUCTS = {
 	{
 		key = "SERVER_BULL_MARKET",
-		id = 0, -- Paste your Creator Hub Developer Product ID here!
+		id = 3737611766,
 		name = "Server Bull Market (2m)",
 		robux = 99,
 		icon = "🚀",
@@ -93,7 +93,7 @@ MonetizationConfig.DEV_PRODUCTS = {
 	},
 	{
 		key = "CASH_STARTER",
-		id = 0, -- Paste your Creator Hub Developer Product ID here!
+		id = 3737611813,
 		name = "+$2,500 Cash Pack",
 		robux = 49,
 		icon = "💵",
@@ -103,7 +103,7 @@ MonetizationConfig.DEV_PRODUCTS = {
 	},
 	{
 		key = "CASH_TYCOON",
-		id = 0, -- Paste your Creator Hub Developer Product ID here!
+		id = 3737611822,
 		name = "+$15,000 Tycoon Vault",
 		robux = 149,
 		icon = "🏦",
@@ -113,7 +113,7 @@ MonetizationConfig.DEV_PRODUCTS = {
 	},
 	{
 		key = "CASH_MEGA",
-		id = 0, -- Paste your Creator Hub Developer Product ID here!
+		id = 3737611858,
 		name = "+$75,000 Megacorp Grant",
 		robux = 399,
 		icon = "💎",
