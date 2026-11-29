@@ -1,12 +1,12 @@
 <roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
   <External>null</External>
   <External>nil</External>
-  <Item class="Workspace" referent="RBX0000000013">
+  <Item class="Workspace" referent="RBX0000000015">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="StreamingEnabled">false</bool>
     </Properties>
-    <Item class="Camera" referent="RBX0000000014">
+    <Item class="Camera" referent="RBX0000000016">
       <Properties>
         <string name="Name">Camera</string>
         <CoordinateFrame name="CFrame">
@@ -18,13 +18,13 @@
         <float name="FieldOfView">70</float>
       </Properties>
     </Item>
-    <Item class="Terrain" referent="RBX0000000015">
+    <Item class="Terrain" referent="RBX0000000017">
       <Properties>
         <string name="Name">Terrain</string>
       </Properties>
     </Item>
   </Item>
-  <Item class="Lighting" referent="RBX0000000016">
+  <Item class="Lighting" referent="RBX0000000018">
     <Properties>
       <string name="Name">Lighting</string>
       <float name="Brightness">2.4</float>
@@ -33,11 +33,11 @@
       <token name="Technology">3</token>
     </Properties>
   </Item>
-  <Item class="ReplicatedStorage" referent="RBX0000000017">
+  <Item class="ReplicatedStorage" referent="RBX0000000019">
     <Properties>
       <string name="Name">ReplicatedStorage</string>
     </Properties>
-    <Item class="Folder" referent="RBX0000000018">
+    <Item class="Folder" referent="RBX0000000020">
       <Properties>
         <string name="Name">Shared</string>
       </Properties>
@@ -52,8 +52,14 @@ local Catalog = {}
 Catalog.MAX_FLOORS = 20
 Catalog.ROOMS_PER_FLOOR = 6
 Catalog.YARD_LOTS_PER_WING = 6
-Catalog.MAX_YARD_EXPANSIONS = 2 -- Up to 12 outdoor lots (LOT 01..LOT 12)
+Catalog.MAX_YARD_EXPANSIONS = 3 -- Up to 18 outdoor lots (Main + West Annex + North Yard)!
 Catalog.YARD_EXPANSION_COST = 1100
+Catalog.YARD_EXPANSION_COSTS = { 1100, 4500 }
+
+function Catalog.getNextYardExpansionCost(curExpansions: number?): number
+	local idx = math.clamp(curExpansions or 1, 1, #Catalog.YARD_EXPANSION_COSTS)
+	return Catalog.YARD_EXPANSION_COSTS[idx] or 4500
+end
 
 Catalog.FLOOR_COSTS = {
 	1400, -- Floor 2
@@ -767,6 +773,25 @@ function Layout.getSlotLocalPos(slotId: string): any
 	end
 
 	if meta.zone == "OUTDOOR" then
+		-- Wing 3 (North Yard, LOT 13..18): directly North of West Annex!
+		if meta.index >= 12 then
+			local sub = meta.index - 12 -- 0..5
+			local col = math.floor(sub / 3) -- 0, 1
+			local row = sub % 3 -- 0, 1, 2
+			local x = -108 - col * 21
+			local z = -48 - row * 21
+			return {
+				x = x,
+				y = 0,
+				z = z,
+				doorX = x + 9.5,
+				doorZ = z,
+				isNorthRow = false,
+				isOutdoor = true,
+				floor = 0,
+			}
+		end
+
 		-- Wing 1: cols 0 & 1 (LOT 01..06); Wing 2 West Annex: cols 2 & 3 (LOT 07..12)
 		local col = math.floor(meta.index / 3)
 		local row = meta.index % 3
@@ -815,23 +840,48 @@ function Layout.buildCourierWaypoints(fromSlotId: string, toSlotId: string): { {
 		table.insert(pts, { x = x, y = y, z = z })
 	end
 
+	local NORTH_AISLE_X = -95
+	local function pushOutdoorExit(p: any)
+		if p.z < -36 then
+			push(NORTH_AISLE_X, 0, p.doorZ)
+			push(NORTH_AISLE_X, 0, Layout.HALLWAY_Z)
+			push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
+		else
+			push(Layout.YARD_LANE_X, 0, p.doorZ)
+			push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
+		end
+	end
+	local function pushOutdoorEntry(p: any)
+		if p.z < -36 then
+			push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
+			push(NORTH_AISLE_X, 0, Layout.HALLWAY_Z)
+			push(NORTH_AISLE_X, 0, p.doorZ)
+		else
+			push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
+			push(Layout.YARD_LANE_X, 0, p.doorZ)
+		end
+	end
+
 	if aFloor == bFloor then
 		local fy = (aFloor - 1) * Layout.FLOOR_HEIGHT
 		push(a.x, fy, a.z)
 		push(a.doorX, fy, a.doorZ)
 		if a.isOutdoor and not b.isOutdoor then
-			push(Layout.YARD_LANE_X, 0, a.doorZ)
-			push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
+			pushOutdoorExit(a)
 			push(Layout.LOBBY_DOOR_X, 0, Layout.HALLWAY_Z)
 			push(b.doorX, 0, Layout.HALLWAY_Z)
 		elseif not a.isOutdoor and b.isOutdoor then
 			push(a.doorX, fy, Layout.HALLWAY_Z)
 			push(Layout.LOBBY_DOOR_X, 0, Layout.HALLWAY_Z)
-			push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
-			push(Layout.YARD_LANE_X, 0, b.doorZ)
+			pushOutdoorEntry(b)
 		elseif a.isOutdoor and b.isOutdoor then
-			push(Layout.YARD_LANE_X, 0, a.doorZ)
-			push(Layout.YARD_LANE_X, 0, b.doorZ)
+			if a.z < -36 and b.z < -36 then
+				push(NORTH_AISLE_X, 0, a.doorZ)
+				push(NORTH_AISLE_X, 0, b.doorZ)
+			else
+				pushOutdoorExit(a)
+				pushOutdoorEntry(b)
+			end
 		else
 			push(a.doorX, fy, Layout.HALLWAY_Z)
 			push(b.doorX, fy, Layout.HALLWAY_Z)
@@ -851,8 +901,7 @@ function Layout.buildCourierWaypoints(fromSlotId: string, toSlotId: string): { {
 	push(a.x, yA, a.z)
 	push(a.doorX, yA, a.doorZ)
 	if a.isOutdoor then
-		push(Layout.YARD_LANE_X, 0, a.doorZ)
-		push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
+		pushOutdoorExit(a)
 	end
 	push(a.doorX, yA, Layout.HALLWAY_Z)
 	push(Layout.ELEVATOR_X - 4, yA, Layout.HALLWAY_Z)
@@ -860,8 +909,7 @@ function Layout.buildCourierWaypoints(fromSlotId: string, toSlotId: string): { {
 	push(Layout.ELEVATOR_X, yB, elevZ)
 	push(Layout.ELEVATOR_X - 4, yB, Layout.HALLWAY_Z)
 	if b.isOutdoor then
-		push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
-		push(Layout.YARD_LANE_X, 0, b.doorZ)
+		pushOutdoorEntry(b)
 	else
 		push(b.doorX, yB, Layout.HALLWAY_Z)
 	end
@@ -949,8 +997,10 @@ function Market.step(
 	market: { [string]: any },
 	activeShock: any?,
 	dtSec: number,
-	recordHistory: boolean
+	recordHistory: boolean,
+	bullMarketMult: number?
 )
+	local globalMult = if bullMarketMult and bullMarketMult > 1 then bullMarketMult else 1.0
 	for _, resId in ipairs(Catalog.RESOURCE_LIST) do
 		local def = Catalog.RESOURCES[resId]
 		local m = market[resId]
@@ -959,14 +1009,15 @@ function Market.step(
 			if activeShock and activeShock.resource == resId then
 				shockTarget = def.basePrice * activeShock.priceMultiplier
 			end
+			shockTarget = shockTarget * globalMult
 
 			local targetPrice = shockTarget + m.demandPressure
-			local reversionRate = 0.22
+			local reversionRate = if globalMult > 1 then 0.55 else 0.22
 			local drift = (targetPrice - m.price) * reversionRate * dtSec
 			local noise = (math.random() - 0.5) * 2 * def.volatility * math.sqrt(dtSec)
 
 			local prevPrice = m.price
-			local nextPrice = math.clamp(m.price + drift + noise, def.minPrice, def.maxPrice)
+			local nextPrice = math.clamp(m.price + drift + noise, def.minPrice, def.maxPrice * globalMult)
 			m.price = round2(nextPrice)
 			m.trend = round2(m.price - prevPrice)
 
@@ -991,12 +1042,225 @@ return Market
       </Item>
       <Item class="ModuleScript" referent="RBX0000000004">
         <Properties>
+          <string name="Name">MonetizationConfig</string>
+          <ProtectedString name="Source"><![CDATA[--!strict
+-- Paw Street Tower — Roblox Monetization & Retention Config (Gamepasses, Dev Products & 7-Day Daily Streak)
+--
+-- HOW TO GO LIVE (2 minutes on https://create.roblox.com/):
+--   1. Open your published experience -> Monetization -> Passes -> Create the 4 Passes below
+--      and paste each Pass ID into `id = ...` below!
+--   2. Open Monetization -> Developer Products -> Create the 4 Products below
+--      and paste each Product ID into `id = ...` below!
+--   3. Rebuild PawStreetTower.rbxlx (`node roblox/build-rbxlx.mjs`) and Publish to Roblox!
+--
+-- TIP: While `id = 0` inside Roblox Studio, clicking Buy in the Shop lets you preview every
+--      perk & Server Bull Market instantly in Studio Test Mode!
+
+local MonetizationConfig = {}
+
+export type GamepassDef = {
+	key: string,
+	id: number,
+	name: string,
+	robux: number,
+	icon: string,
+	colorHex: string,
+	description: string,
+}
+
+export type DevProductDef = {
+	key: string,
+	id: number,
+	name: string,
+	robux: number,
+	icon: string,
+	colorHex: string,
+	description: string,
+	cashGrant: number?,
+	bullMarketSec: number?,
+}
+
+-- =========================================================================
+-- 1. PERMANENT GAMEPASSES (One-time purchases — highest tycoon conversion!)
+-- =========================================================================
+MonetizationConfig.GAMEPASSES = {
+	{
+		key = "DOUBLE_PROFIT",
+		id = 0, -- Paste your Creator Hub Pass ID here!
+		name = "2x Profit Boost",
+		robux = 299,
+		icon = "💰",
+		colorHex = "#10b981",
+		description = "Permanently 2x ALL Trading Desk sales & Client Contract payouts!",
+	},
+	{
+		key = "TURBO_COURIERS",
+		id = 0, -- Paste your Creator Hub Pass ID here!
+		name = "Turbo Couriers",
+		robux = 199,
+		icon = "⚡",
+		colorHex = "#0ea5e9",
+		description = "Permanently 2x Courier Route capacity & 1.8x faster cat sprint speed!",
+	},
+	{
+		key = "VIP_CEO",
+		id = 0, -- Paste your Creator Hub Pass ID here!
+		name = "VIP CEO Club",
+		robux = 399,
+		icon = "👑",
+		colorHex = "#f59e0b",
+		description = "Golden VIP tower sign, +25% contract bonuses & instant Quant AI T1 research!",
+	},
+	{
+		key = "GOLDEN_CATS",
+		id = 0, -- Paste your Creator Hub Pass ID here!
+		name = "Golden Cat Staff",
+		robux = 149,
+		icon = "✨",
+		colorHex = "#eab308",
+		description = "Dress your entire skyscraper's cat staff in shimmering Golden Executive coats!",
+	},
+} :: { GamepassDef }
+
+-- =========================================================================
+-- 2. REPEATABLE DEVELOPER PRODUCTS (Cash packs + Server-Wide Bull Market!)
+-- =========================================================================
+MonetizationConfig.DEV_PRODUCTS = {
+	{
+		key = "SERVER_BULL_MARKET",
+		id = 0, -- Paste your Creator Hub Developer Product ID here!
+		name = "Server Bull Market (2m)",
+		robux = 99,
+		icon = "🚀",
+		colorHex = "#ec4899",
+		description = "Launch +50% ALL SELL PRICES for EVERY player in the server for 2 minutes!",
+		bullMarketSec = 120,
+	},
+	{
+		key = "CASH_STARTER",
+		id = 0, -- Paste your Creator Hub Developer Product ID here!
+		name = "+$2,500 Cash Pack",
+		robux = 49,
+		icon = "💵",
+		colorHex = "#22c55e",
+		description = "Instant $2,500 treasury boost to expand rooms & unlock Floor 2 fast!",
+		cashGrant = 2500,
+	},
+	{
+		key = "CASH_TYCOON",
+		id = 0, -- Paste your Creator Hub Developer Product ID here!
+		name = "+$15,000 Tycoon Vault",
+		robux = 149,
+		icon = "🏦",
+		colorHex = "#06b6d4",
+		description = "Instant $15,000 treasury injection for mid-game research & new floors!",
+		cashGrant = 15000,
+	},
+	{
+		key = "CASH_MEGA",
+		id = 0, -- Paste your Creator Hub Developer Product ID here!
+		name = "+$75,000 Megacorp Grant",
+		robux = 399,
+		icon = "💎",
+		colorHex = "#8b5cf6",
+		description = "Massive $75,000 capital surge toward 20 floors & the Rooftop Pool Deck!",
+		cashGrant = 75000,
+	},
+} :: { DevProductDef }
+
+-- =========================================================================
+-- 3. 7-DAY DAILY LOGIN STREAK REWARDS (Boosts Roblox algorithm retention!)
+-- =========================================================================
+MonetizationConfig.DAILY_REWARDS = {
+	{ day = 1, cash = 400, label = "$400" },
+	{ day = 2, cash = 900, label = "$900" },
+	{ day = 3, cash = 1800, label = "$1.8K" },
+	{ day = 4, cash = 3500, label = "$3.5K" },
+	{ day = 5, cash = 7500, label = "$7.5K" },
+	{ day = 6, cash = 15000, label = "$15K" },
+	{ day = 7, cash = 35000, label = "$35K!" },
+}
+
+-- 20h cooldown so daily returning players never get blocked by clock drift; 48h grace before streak resets
+MonetizationConfig.DAILY_COOLDOWN_SEC = 20 * 3600
+MonetizationConfig.DAILY_STREAK_RESET_SEC = 48 * 3600
+
+MonetizationConfig.GAMEPASS_BY_KEY = {} :: { [string]: GamepassDef }
+MonetizationConfig.GAMEPASS_BY_ID = {} :: { [number]: GamepassDef }
+for _, gp in ipairs(MonetizationConfig.GAMEPASSES) do
+	MonetizationConfig.GAMEPASS_BY_KEY[gp.key] = gp
+	if gp.id > 0 then
+		MonetizationConfig.GAMEPASS_BY_ID[gp.id] = gp
+	end
+end
+
+MonetizationConfig.PRODUCT_BY_KEY = {} :: { [string]: DevProductDef }
+MonetizationConfig.PRODUCT_BY_ID = {} :: { [number]: DevProductDef }
+for _, prod in ipairs(MonetizationConfig.DEV_PRODUCTS) do
+	MonetizationConfig.PRODUCT_BY_KEY[prod.key] = prod
+	if prod.id > 0 then
+		MonetizationConfig.PRODUCT_BY_ID[prod.id] = prod
+	end
+end
+
+-- Computes whether a player can claim their Daily Reward right now, which day (1..7), and remaining cooldown
+function MonetizationConfig.getDailyStatus(dailyState: any, nowUnix: number): {
+	canClaim: boolean,
+	nextDay: number,
+	rewardCash: number,
+	cooldownSec: number,
+	streak: number,
+}
+	local lastClaim = if type(dailyState) == "table" then (tonumber(dailyState.lastClaimUnix) or 0) else 0
+	local streak = if type(dailyState) == "table" then (tonumber(dailyState.streak) or 0) else 0
+
+	if lastClaim <= 0 then
+		local r1 = MonetizationConfig.DAILY_REWARDS[1]
+		return {
+			canClaim = true,
+			nextDay = 1,
+			rewardCash = r1.cash,
+			cooldownSec = 0,
+			streak = 0,
+		}
+	end
+
+	local elapsed = math.max(0, nowUnix - lastClaim)
+	if elapsed < MonetizationConfig.DAILY_COOLDOWN_SEC then
+		local curDay = math.clamp(streak, 1, 7)
+		local nextD = (curDay % 7) + 1
+		return {
+			canClaim = false,
+			nextDay = nextD,
+			rewardCash = MonetizationConfig.DAILY_REWARDS[nextD].cash,
+			cooldownSec = math.ceil(MonetizationConfig.DAILY_COOLDOWN_SEC - elapsed),
+			streak = curDay,
+		}
+	end
+
+	local nextDay = if elapsed > MonetizationConfig.DAILY_STREAK_RESET_SEC then 1 else (streak % 7) + 1
+	return {
+		canClaim = true,
+		nextDay = nextDay,
+		rewardCash = MonetizationConfig.DAILY_REWARDS[nextDay].cash,
+		cooldownSec = 0,
+		streak = if elapsed > MonetizationConfig.DAILY_STREAK_RESET_SEC then 0 else streak,
+	}
+end
+
+return MonetizationConfig
+]]></ProtectedString>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="RBX0000000005">
+        <Properties>
           <string name="Name">SimEngine</string>
           <ProtectedString name="Source"><![CDATA[--!strict
 -- Paw Street Tower — Server-Authoritative Supply-Chain & Arbitrage Simulation Engine (Luau)
 
 local Catalog = require(script.Parent.Catalog)
 local Market = require(script.Parent.Market)
+local MonetizationConfig = require(script.Parent.MonetizationConfig)
 
 local SimEngine = {}
 
@@ -1024,6 +1288,10 @@ end
 
 function SimEngine.hasUpgrade(state: any, upgradeId: string): boolean
 	return listHas(state.upgrades, upgradeId)
+end
+
+function SimEngine.hasPass(state: any, passKey: string): boolean
+	return type(state.ownedPasses) == "table" and state.ownedPasses[passKey] == true
 end
 
 function SimEngine.isResourceUnlocked(state: any, resId: string): boolean
@@ -1126,6 +1394,7 @@ end
 
 function SimEngine.syncAutoRoutes(state: any)
 	local hasBulk = SimEngine.hasUpgrade(state, "BULK_FREIGHT")
+	local turboMult = if SimEngine.hasPass(state, "TURBO_COURIERS") then 2 else 1
 	local existingByKey: { [string]: any } = {}
 	for _, e in ipairs(state.edges) do
 		local key = e.fromId .. "|" .. e.toId .. "|" .. e.resource
@@ -1153,7 +1422,7 @@ function SimEngine.syncAutoRoutes(state: any)
 									seen[key] = true
 									local prev = existingByKey[key]
 									if prev then
-										prev.capacityPerSec = Catalog.getEdgeCapacity(prev.level, hasBulk)
+										prev.capacityPerSec = Catalog.getEdgeCapacity(prev.level, hasBulk) * turboMult
 										table.insert(nextEdges, prev)
 									else
 										local id = "E" .. tostring(nextNum)
@@ -1167,7 +1436,7 @@ function SimEngine.syncAutoRoutes(state: any)
 											fromId = fromNode.id,
 											toId = toNode.id,
 											resource = outRes,
-											capacityPerSec = Catalog.getEdgeCapacity(1, hasBulk),
+											capacityPerSec = Catalog.getEdgeCapacity(1, hasBulk) * turboMult,
 											level = 1,
 											priority = defaultPrio,
 											currentFlowPerSec = 0,
@@ -1504,6 +1773,12 @@ function SimEngine.createInitialState(options: { quickStart: boolean? }?): any
 			totalRevenue = 0,
 			totalExpenses = 0,
 		},
+		ownedPasses = {},
+		daily = {
+			lastClaimUnix = 0,
+			streak = 0,
+		},
+		processedReceipts = {},
 		logs = {
 			"Welcome to Paw Street Tower! Click LOT 01 (+ BUILD) to place an Ore Loading Dock, or press Quick Start!",
 		},
@@ -1559,6 +1834,8 @@ function SimEngine.stepTower(
 	local leanMult = (if SimEngine.hasUpgrade(state, "LEAN_OPS") then 0.72 else 1.0)
 		* (if SimEngine.hasUpgrade(state, "OFFICE_WING_1") then 0.9 else 1.0)
 	local tradeImpactMult = if SimEngine.hasUpgrade(state, "ALGO_TRADING") then 0.6 else 1.0
+	local profitMult = if SimEngine.hasPass(state, "DOUBLE_PROFIT") then 2.0 else 1.0
+	local vipContractMult = if SimEngine.hasPass(state, "VIP_CEO") then 1.25 else 1.0
 
 	-- 0. Run Predictive AI Autopilot every 4 ticks
 	if state.activeAiTier > 0 and state.tick % 4 == 0 then
@@ -1913,7 +2190,7 @@ function SimEngine.stepTower(
 									local deliver = math.min(capQty, rem)
 									c.deliveredQty += deliver
 									node.inventory[res] = math.max(0, (node.inventory[res] or 0) - deliver)
-									local rev = deliver * c.pricePerUnit
+									local rev = deliver * c.pricePerUnit * profitMult
 									state.cash += rev
 									state.stats.totalRevenue += rev
 									nodeDelta += rev
@@ -1933,7 +2210,7 @@ function SimEngine.stepTower(
 							end
 						else
 							node.inventory[res] = math.max(0, (node.inventory[res] or 0) - capQty)
-							local rev = capQty * price
+							local rev = capQty * price * profitMult
 							state.cash += rev
 							state.stats.totalRevenue += rev
 							nodeDelta += rev
@@ -1969,10 +2246,11 @@ function SimEngine.stepTower(
 	for _, c in ipairs(state.contracts) do
 		c.remainingSec -= dtSec
 		if c.accepted and c.deliveredQty >= c.requiredQty - 0.01 then
-			state.cash += c.bonusCash
-			state.stats.totalRevenue += c.bonusCash
+			local payout = math.floor(c.bonusCash * profitMult * vipContractMult + 0.5)
+			state.cash += payout
+			state.stats.totalRevenue += payout
 			state.stats.contractsCompleted += 1
-			pushLog(state, string.format("CONTRACT DONE (%s): +%s!", c.client, Catalog.formatMoney(c.bonusCash)))
+			pushLog(state, string.format("CONTRACT DONE (%s): +%s!", c.client, Catalog.formatMoney(payout)))
 		elseif c.remainingSec <= 0 then
 			if c.accepted then
 				state.cash -= c.penaltyCash
@@ -2039,20 +2317,29 @@ function SimEngine.buyYardExpansion(state: any): (boolean, string)
 	if cur >= Catalog.MAX_YARD_EXPANSIONS then
 		return false, "Yard already maxed"
 	end
-	if state.cash < Catalog.YARD_EXPANSION_COST then
-		return false, "Need " .. Catalog.formatMoney(Catalog.YARD_EXPANSION_COST)
+	local cost = Catalog.getNextYardExpansionCost(cur)
+	if state.cash < cost then
+		return false, "Need " .. Catalog.formatMoney(cost)
 	end
-	state.cash -= Catalog.YARD_EXPANSION_COST
-	state.yardExpansions = cur + 1
-	if not listHas(state.unlockedSlots, "Y7") then
-		table.insert(state.unlockedSlots, "Y7")
+	state.cash -= cost
+	local nextExp = cur + 1
+	state.yardExpansions = nextExp
+	local openA = if nextExp == 2 then "Y7" else "Y13"
+	local openB = if nextExp == 2 then "Y8" else "Y14"
+	if not listHas(state.unlockedSlots, openA) then
+		table.insert(state.unlockedSlots, openA)
 	end
-	if not listHas(state.unlockedSlots, "Y8") then
-		table.insert(state.unlockedSlots, "Y8")
+	if not listHas(state.unlockedSlots, openB) then
+		table.insert(state.unlockedSlots, openB)
 	end
 	state.structureRev = (state.structureRev or 0) + 1
-	pushLog(state, "WEST YARD EXPANDED! LOT 07 & LOT 08 open!")
-	return true, "West Yard Expanded (+6 Lots)!"
+	if nextExp == 2 then
+		pushLog(state, "WEST YARD EXPANDED! LOT 07 & LOT 08 open!")
+		return true, "West Yard Expanded (+6 Lots)!"
+	else
+		pushLog(state, "NORTH YARD EXPANDED! LOT 13 & LOT 14 open!")
+		return true, "North Yard Expanded (+6 Lots)!"
+	end
 end
 
 function SimEngine.buyNewFloor(state: any): (boolean, string)
@@ -2220,6 +2507,7 @@ end
 
 function SimEngine.upgradeEdge(state: any, edgeId: string): (boolean, string)
 	local hasBulk = SimEngine.hasUpgrade(state, "BULK_FREIGHT")
+	local turboMult = if SimEngine.hasPass(state, "TURBO_COURIERS") then 2 else 1
 	for _, e in ipairs(state.edges) do
 		if e.id == edgeId then
 			local cost = Catalog.getEdgeUpgradeCost(e)
@@ -2228,7 +2516,7 @@ function SimEngine.upgradeEdge(state: any, edgeId: string): (boolean, string)
 			end
 			state.cash -= cost
 			e.level += 1
-			e.capacityPerSec = Catalog.getEdgeCapacity(e.level, hasBulk)
+			e.capacityPerSec = Catalog.getEdgeCapacity(e.level, hasBulk) * turboMult
 			return true, "Courier route Lv." .. tostring(e.level)
 		end
 	end
@@ -2321,6 +2609,49 @@ function SimEngine.repayDebt(state: any): (boolean, string)
 	return true, "Repaid " .. Catalog.formatMoney(pay)
 end
 
+function SimEngine.grantPass(state: any, passKey: string)
+	if type(state.ownedPasses) ~= "table" then
+		state.ownedPasses = {}
+	end
+	if state.ownedPasses[passKey] then
+		return
+	end
+	state.ownedPasses[passKey] = true
+	if passKey == "TURBO_COURIERS" then
+		SimEngine.syncAutoRoutes(state)
+	elseif passKey == "VIP_CEO" then
+		if not SimEngine.hasTech(state, "TECH_QUANT_AI") then
+			table.insert(state.unlockedTechs, "TECH_QUANT_AI")
+		end
+		state.structureRev = (state.structureRev or 0) + 1
+	elseif passKey == "GOLDEN_CATS" then
+		state.structureRev = (state.structureRev or 0) + 1
+	end
+	local gp = MonetizationConfig.GAMEPASS_BY_KEY[passKey]
+	if gp then
+		pushLog(state, gp.icon .. " GAMEPASS ACTIVE: " .. gp.name .. "!")
+	end
+end
+
+function SimEngine.claimDailyReward(state: any, nowUnix: number): (boolean, string, number)
+	if type(state.daily) ~= "table" then
+		state.daily = { lastClaimUnix = 0, streak = 0 }
+	end
+	local status = MonetizationConfig.getDailyStatus(state.daily, nowUnix)
+	if not status.canClaim then
+		local hrs = math.floor(status.cooldownSec / 3600)
+		local mins = math.floor((status.cooldownSec % 3600) / 60)
+		return false, string.format("Next daily reward in %dh %dm!", hrs, mins), 0
+	end
+	state.daily.lastClaimUnix = nowUnix
+	state.daily.streak = status.nextDay
+	state.cash += status.rewardCash
+	state.stats.totalRevenue += status.rewardCash
+	local msg = string.format("🎁 Day %d Daily Reward: +%s!", status.nextDay, Catalog.formatMoney(status.rewardCash))
+	pushLog(state, msg)
+	return true, msg, status.rewardCash
+end
+
 -- Compact state snapshot for client HUD & 60 FPS Cat Animator
 function SimEngine.makeSnapshot(state: any, plotIndex: number): any
 	local totalCats = 0
@@ -2382,6 +2713,8 @@ function SimEngine.makeSnapshot(state: any, plotIndex: number): any
 		contracts = state.contracts,
 		totalCats = totalCats,
 		jamCount = jamCount,
+		ownedPasses = state.ownedPasses or {},
+		dailyStatus = MonetizationConfig.getDailyStatus(state.daily, os.time()),
 		stats = state.stats,
 		logs = state.logs,
 	}
@@ -2403,6 +2736,9 @@ function SimEngine.serializeForSave(state: any): any
 		nextNodeNum = state.nextNodeNum,
 		nextEdgeNum = state.nextEdgeNum,
 		stats = state.stats,
+		ownedPasses = state.ownedPasses or {},
+		daily = state.daily or { lastClaimUnix = 0, streak = 0 },
+		processedReceipts = state.processedReceipts or {},
 	}
 end
 
@@ -2446,6 +2782,18 @@ function SimEngine.deserializeSave(raw: any): any
 		base.stats.contractsFailed = tonumber(raw.stats.contractsFailed) or 0
 		base.stats.peakCashPerSec = tonumber(raw.stats.peakCashPerSec) or 0
 	end
+	if type(raw.ownedPasses) == "table" then
+		base.ownedPasses = raw.ownedPasses
+	end
+	if type(raw.daily) == "table" then
+		base.daily = {
+			lastClaimUnix = tonumber(raw.daily.lastClaimUnix) or 0,
+			streak = tonumber(raw.daily.streak) or 0,
+		}
+	end
+	if type(raw.processedReceipts) == "table" then
+		base.processedReceipts = raw.processedReceipts
+	end
 	SimEngine.syncAutoRoutes(base)
 	return base
 end
@@ -2456,11 +2804,11 @@ return SimEngine
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="RBX0000000019">
+  <Item class="ServerScriptService" referent="RBX0000000021">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="ModuleScript" referent="RBX0000000005">
+    <Item class="ModuleScript" referent="RBX0000000006">
       <Properties>
         <string name="Name">DataService</string>
         <ProtectedString name="Source"><![CDATA[--!strict
@@ -2526,7 +2874,7 @@ return DataService
 ]]></ProtectedString>
       </Properties>
     </Item>
-    <Item class="Script" referent="RBX0000000006">
+    <Item class="Script" referent="RBX0000000007">
       <Properties>
         <string name="Name">Main</string>
         <bool name="Disabled">false</bool>
@@ -2541,10 +2889,12 @@ local Catalog = require(Shared:WaitForChild("Catalog"))
 local Market = require(Shared:WaitForChild("Market"))
 local Layout = require(Shared:WaitForChild("Layout"))
 local SimEngine = require(Shared:WaitForChild("SimEngine"))
+local MonetizationConfig = require(Shared:WaitForChild("MonetizationConfig"))
 
 local WorldBuilder = require(script.Parent:WaitForChild("WorldBuilder"))
 local TowerPhysicalBuilder = require(script.Parent:WaitForChild("TowerPhysicalBuilder"))
 local DataService = require(script.Parent:WaitForChild("DataService"))
+local MonetizationService = require(script.Parent:WaitForChild("MonetizationService"))
 
 -- 1. Create Remotes folder for clean Client <-> Server RPC & live state sync
 local remotes = Instance.new("Folder")
@@ -2571,11 +2921,13 @@ toastRE.Parent = remotes
 local world = WorldBuilder.buildWorld()
 local towerPlotsFolder = world:WaitForChild("TowerPlots") :: Folder
 
--- 3. Shared Server-Wide Live Market & Shock Scheduler!
+-- 3. Shared Server-Wide Live Market, Shock Scheduler & Server Bull Market Boost!
 local sharedMarket = Market.createInitialMarket()
 local activeShock: any? = nil
 local upcomingShock: any? = Market.rollShock(nil)
 local nextShockInSec = 42.0
+local bullMarketRemainingSec = 0.0
+local bullMarketBuyerName = ""
 local serverSimTick = 0
 
 -- 4. Per-Player Tower Session Registry
@@ -2629,6 +2981,9 @@ local function makeMarketPacket(): any
 		activeShock = activeShock,
 		upcomingShock = upcomingShock,
 		nextShockInSec = math.ceil(nextShockInSec),
+		bullMarket = if bullMarketRemainingSec > 0
+			then { remainingSec = math.ceil(bullMarketRemainingSec), buyerName = bullMarketBuyerName }
+			else nil,
 	}
 end
 
@@ -2644,6 +2999,52 @@ local function pushPlayerState(sess: PlayerSession)
 	sess.catsVal.Value = snap.totalCats
 	stateSyncRE:FireClient(sess.player, snap)
 end
+
+-- Initialize Roblox MarketplaceService (Gamepasses + Idempotent Dev Products!)
+MonetizationService.init({
+	getSessionByUserId = function(userId: number): any?
+		for plr, sess in pairs(sessions) do
+			if plr.UserId == userId then
+				return sess
+			end
+		end
+		return nil
+	end,
+	onGrantPass = function(sess: any, passKey: string, _isLivePurchase: boolean)
+		SimEngine.grantPass(sess.state, passKey)
+		pushPlayerState(sess)
+	end,
+	onGrantProduct = function(sess: any, productKey: string): (boolean, string)
+		local prod = MonetizationConfig.PRODUCT_BY_KEY[productKey]
+		if not prod then
+			return false, "Unknown product"
+		end
+		if prod.cashGrant and prod.cashGrant > 0 then
+			sess.state.cash += prod.cashGrant
+			sess.state.stats.totalRevenue += prod.cashGrant
+			pushPlayerState(sess)
+			return true, "Added +" .. Catalog.formatMoney(prod.cashGrant) .. " to your Treasury!"
+		elseif prod.bullMarketSec and prod.bullMarketSec > 0 then
+			bullMarketRemainingSec = math.max(bullMarketRemainingSec, 0) + prod.bullMarketSec
+			bullMarketBuyerName = sess.player.DisplayName
+			marketSyncRE:FireAllClients(makeMarketPacket())
+			toastRE:FireAllClients(
+				"🚀 " .. bullMarketBuyerName .. " launched a SERVER BULL MARKET! +50% ALL PRICES!",
+				true
+			)
+			return true, "Server Bull Market active (+50% ALL PRICES)!"
+		end
+		return false, "Invalid product reward"
+	end,
+	onSaveSession = function(sess: any)
+		task.spawn(function()
+			DataService.savePlayer(sess.player.UserId, SimEngine.serializeForSave(sess.state))
+		end)
+	end,
+	notifyPlayer = function(plr: Player, msg: string, isGood: boolean)
+		toastRE:FireClient(plr, msg, isGood)
+	end,
+})
 
 -- 5. Player Join & Leave Lifecycle
 Players.PlayerAdded:Connect(function(player: Player)
@@ -2702,6 +3103,12 @@ Players.PlayerAdded:Connect(function(player: Player)
 
 	pushPlayerState(sess)
 	marketSyncRE:FireClient(player, makeMarketPacket())
+
+	-- Sync any Roblox Gamepasses owned by this player asynchronously!
+	task.spawn(function()
+		MonetizationService.syncPlayerPasses(player, sess)
+		pushPlayerState(sess)
+	end)
 end)
 
 Players.PlayerRemoving:Connect(function(player: Player)
@@ -2795,6 +3202,19 @@ actionRF.OnServerInvoke = function(player: Player, actionName: string, arg1: any
 				msg = "Teleported to Floor " .. tostring(fl)
 			end
 		end
+	elseif actionName == "buyPass" and type(arg1) == "string" then
+		ok, msg = MonetizationService.promptPass(player, sess, arg1)
+	elseif actionName == "buyProduct" and type(arg1) == "string" then
+		ok, msg = MonetizationService.promptProduct(player, sess, arg1)
+	elseif actionName == "claimDaily" then
+		local claimedOk, claimMsg = SimEngine.claimDailyReward(st, os.time())
+		ok = claimedOk
+		msg = claimMsg
+		if ok then
+			task.spawn(function()
+				DataService.savePlayer(player.UserId, SimEngine.serializeForSave(st))
+			end)
+		end
 	elseif actionName == "resetTower" then
 		sess.state = SimEngine.createInitialState()
 		sess.lastBuiltRev = -1
@@ -2843,8 +3263,14 @@ task.spawn(function()
 			end
 		end
 
+		-- Tick Server-Wide Bull Market Boost
+		if bullMarketRemainingSec > 0 then
+			bullMarketRemainingSec = math.max(0, bullMarketRemainingSec - TICK_DT)
+		end
+
 		local recordHist = (serverSimTick % 5 == 0)
-		Market.step(sharedMarket, activeShock, TICK_DT, recordHist)
+		local bullMult = if bullMarketRemainingSec > 0 then 1.5 else 1.0
+		Market.step(sharedMarket, activeShock, TICK_DT, recordHist, bullMult)
 
 		-- Step each active player's skyscraper
 		for _, sess in pairs(sessions) do
@@ -2877,7 +3303,200 @@ end)
 ]]></ProtectedString>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="RBX0000000007">
+    <Item class="ModuleScript" referent="RBX0000000008">
+      <Properties>
+        <string name="Name">MonetizationService</string>
+        <ProtectedString name="Source"><![CDATA[--!strict
+-- Paw Street Tower — Production-Safe Roblox MarketplaceService (Gamepasses + Idempotent Dev Product Receipts)
+
+local MarketplaceService = game:GetService("MarketplaceService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local MonetizationConfig = require(Shared:WaitForChild("MonetizationConfig"))
+
+local MonetizationService = {}
+
+export type Callbacks = {
+	getSessionByUserId: (userId: number) -> any?,
+	onGrantPass: (sess: any, passKey: string, isLivePurchase: boolean) -> (),
+	onGrantProduct: (sess: any, productKey: string) -> (boolean, string),
+	onSaveSession: (sess: any) -> (),
+	notifyPlayer: (player: Player, msg: string, isGood: boolean) -> (),
+}
+
+local activeCallbacks: Callbacks? = nil
+
+local function hasProcessedReceipt(state: any, purchaseId: string): boolean
+	if type(state.processedReceipts) ~= "table" then
+		state.processedReceipts = {}
+		return false
+	end
+	for _, id in ipairs(state.processedReceipts) do
+		if id == purchaseId then
+			return true
+		end
+	end
+	return false
+end
+
+local function recordProcessedReceipt(state: any, purchaseId: string)
+	if type(state.processedReceipts) ~= "table" then
+		state.processedReceipts = {}
+	end
+	table.insert(state.processedReceipts, 1, purchaseId)
+	while #state.processedReceipts > 100 do
+		table.remove(state.processedReceipts)
+	end
+end
+
+function MonetizationService.init(callbacks: Callbacks)
+	activeCallbacks = callbacks
+
+	-- 1. Live Gamepass Purchase Handler (grants perk immediately without rejoin!)
+	MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player: Player, passId: number, wasPurchased: boolean)
+		if not wasPurchased or not activeCallbacks then
+			return
+		end
+		local gp = MonetizationConfig.GAMEPASS_BY_ID[passId]
+		if not gp then
+			return
+		end
+		local sess = activeCallbacks.getSessionByUserId(player.UserId)
+		if sess then
+			activeCallbacks.onGrantPass(sess, gp.key, true)
+			activeCallbacks.onSaveSession(sess)
+			activeCallbacks.notifyPlayer(player, "🎉 Unlocked " .. gp.name .. "!", true)
+		end
+	end)
+
+	-- 2. Idempotent Developer Product Receipt Processor (Roblox-compliant ProcessReceipt!)
+	MarketplaceService.ProcessReceipt = function(receiptInfo: {
+		PurchaseId: string,
+		PlayerId: number,
+		ProductId: number,
+		PlaceIdWherePurchased: number,
+		CurrencySpent: number,
+		CurrencyType: Enum.CurrencyType,
+	}): Enum.ProductPurchaseDecision
+		if not activeCallbacks then
+			return Enum.ProductPurchaseDecision.NotProcessedYet
+		end
+
+		local sess = activeCallbacks.getSessionByUserId(receiptInfo.PlayerId)
+		if not sess then
+			-- Player not loaded yet; Roblox will automatically retry ProcessReceipt
+			return Enum.ProductPurchaseDecision.NotProcessedYet
+		end
+
+		-- Already fulfilled? Acknowledge cleanly without double-granting!
+		if hasProcessedReceipt(sess.state, receiptInfo.PurchaseId) then
+			return Enum.ProductPurchaseDecision.PurchaseGranted
+		end
+
+		local prod = MonetizationConfig.PRODUCT_BY_ID[receiptInfo.ProductId]
+		if not prod then
+			warn("[MonetizationService] Unknown ProductId in ProcessReceipt:", receiptInfo.ProductId)
+			return Enum.ProductPurchaseDecision.NotProcessedYet
+		end
+
+		local ok, msg = activeCallbacks.onGrantProduct(sess, prod.key)
+		if not ok then
+			return Enum.ProductPurchaseDecision.NotProcessedYet
+		end
+
+		recordProcessedReceipt(sess.state, receiptInfo.PurchaseId)
+		activeCallbacks.onSaveSession(sess)
+
+		local plr = Players:GetPlayerByUserId(receiptInfo.PlayerId)
+		if plr then
+			activeCallbacks.notifyPlayer(plr, "🎉 " .. msg, true)
+		end
+
+		return Enum.ProductPurchaseDecision.PurchaseGranted
+	end
+end
+
+-- Check all configured Gamepasses when a player joins!
+function MonetizationService.syncPlayerPasses(player: Player, sess: any)
+	if not activeCallbacks then
+		return
+	end
+	for _, gp in ipairs(MonetizationConfig.GAMEPASSES) do
+		if gp.id > 0 then
+			local ok, owns = pcall(function()
+				return MarketplaceService:UserOwnsGamePassAsync(player.UserId, gp.id)
+			end)
+			if ok and owns then
+				activeCallbacks.onGrantPass(sess, gp.key, false)
+			end
+		end
+	end
+end
+
+-- Prompt a Gamepass purchase (or grant immediately in Studio Test Mode when id == 0!)
+function MonetizationService.promptPass(player: Player, sess: any, passKey: string): (boolean, string)
+	local gp = MonetizationConfig.GAMEPASS_BY_KEY[passKey]
+	if not gp then
+		return false, "Unknown Gamepass"
+	end
+	if sess.state.ownedPasses and sess.state.ownedPasses[passKey] then
+		return false, gp.name .. " already owned!"
+	end
+
+	if gp.id > 0 then
+		local ok, err = pcall(function()
+			MarketplaceService:PromptGamePassPurchase(player, gp.id)
+		end)
+		if ok then
+			return true, "Opening Roblox store for " .. gp.name .. "..."
+		end
+		return false, "Store unavailable: " .. tostring(err)
+	end
+
+	if RunService:IsStudio() and activeCallbacks then
+		activeCallbacks.onGrantPass(sess, passKey, true)
+		return true, "[STUDIO TEST] Unlocked " .. gp.name .. "! (Paste Pass ID before publishing)"
+	end
+
+	return false, gp.name .. " Pass ID not configured yet!"
+end
+
+-- Prompt a Developer Product purchase (or trigger in Studio Test Mode when id == 0!)
+function MonetizationService.promptProduct(player: Player, sess: any, productKey: string): (boolean, string)
+	local prod = MonetizationConfig.PRODUCT_BY_KEY[productKey]
+	if not prod then
+		return false, "Unknown Product"
+	end
+
+	if prod.id > 0 then
+		local ok, err = pcall(function()
+			MarketplaceService:PromptProductPurchase(player, prod.id)
+		end)
+		if ok then
+			return true, "Opening Roblox store for " .. prod.name .. "..."
+		end
+		return false, "Store unavailable: " .. tostring(err)
+	end
+
+	if RunService:IsStudio() and activeCallbacks then
+		local ok, msg = activeCallbacks.onGrantProduct(sess, productKey)
+		if ok then
+			return true, "[STUDIO TEST] " .. msg
+		end
+		return false, msg
+	end
+
+	return false, prod.name .. " Product ID not configured yet!"
+end
+
+return MonetizationService
+]]></ProtectedString>
+      </Properties>
+    </Item>
+    <Item class="ModuleScript" referent="RBX0000000009">
       <Properties>
         <string name="Name">TowerPhysicalBuilder</string>
         <ProtectedString name="Source"><![CDATA[--!strict
@@ -3438,9 +4057,24 @@ function TowerPhysicalBuilder.rebuildPlot(plotFolder: Folder, state: any, ownerP
 		nodeBySlot[n.slotId] = n
 	end
 
-	-- 1. OWNER SIGNBOARD ON FRONT SIDEWALK
-	local signPost = makePart(dyn, "OwnerSignPost", Vector3.new(1.2, 10, 1.2), origin * CFrame.new(-30, 5, 40), Color3.fromRGB(92, 104, 120))
-	local signBoard = makePart(dyn, "OwnerSign", Vector3.new(22, 5.5, 0.8), origin * CFrame.new(-30, 10.5, 40), Color3.fromRGB(255, 253, 245))
+	-- 1. OWNER SIGNBOARD ON FRONT SIDEWALK (Gleaming Golden VIP Plaque if VIP_CEO owned!)
+	local isVip = type(state.ownedPasses) == "table" and state.ownedPasses.VIP_CEO == true
+	local signPost = makePart(
+		dyn,
+		"OwnerSignPost",
+		Vector3.new(1.2, 10, 1.2),
+		origin * CFrame.new(-30, 5, 40),
+		if isVip then Color3.fromRGB(245, 158, 11) else Color3.fromRGB(92, 104, 120),
+		if isVip then Enum.Material.Metal else Enum.Material.SmoothPlastic
+	)
+	local signBoard = makePart(
+		dyn,
+		"OwnerSign",
+		Vector3.new(24, 5.8, 0.9),
+		origin * CFrame.new(-30, 10.5, 40),
+		if isVip then Color3.fromRGB(253, 224, 71) else Color3.fromRGB(255, 253, 245),
+		if isVip then Enum.Material.Neon else Enum.Material.SmoothPlastic
+	)
 	local sGui = Instance.new("SurfaceGui")
 	sGui.Face = Enum.NormalId.Front
 	sGui.Parent = signBoard
@@ -3449,12 +4083,13 @@ function TowerPhysicalBuilder.rebuildPlot(plotFolder: Folder, state: any, ownerP
 	sTxt.BackgroundTransparency = 1
 	sTxt.Font = Enum.Font.GothamBlack
 	sTxt.TextScaled = true
-	sTxt.TextColor3 = Color3.fromRGB(45, 36, 27)
-	sTxt.Text = "🐾 " .. (if ownerName ~= "" then ownerName .. "'s Tower" else "Paw Street Tower")
+	sTxt.TextColor3 = if isVip then Color3.fromRGB(120, 53, 15) else Color3.fromRGB(45, 36, 27)
+	local prefix = if isVip then "👑 VIP · " else "🐾 "
+	sTxt.Text = prefix .. (if ownerName ~= "" then ownerName .. "'s Tower" else "Paw Street Tower")
 	sTxt.Parent = sGui
 	local _ = signPost
 
-	-- 2. OUTDOOR CONCRETE YARD (Wing 1 + optional West Annex Wing 2 = 12 Lots!)
+	-- 2. OUTDOOR CONCRETE YARD (Wing 1 LOT 01-06 + West Annex LOT 07-12 + North Yard LOT 13-18!)
 	local yardFolder = Instance.new("Folder")
 	yardFolder.Name = "Yard"
 	yardFolder.Parent = dyn
@@ -3463,6 +4098,14 @@ function TowerPhysicalBuilder.rebuildPlot(plotFolder: Folder, state: any, ownerP
 	local yardW = if yardExp >= 2 then 94 else 46
 	local yardCenterX = if yardExp >= 2 then -94 else -70
 	makePart(yardFolder, "YardSlab", Vector3.new(yardW, 0.55, 70), origin * CFrame.new(yardCenterX, 0.35, 0), Color3.fromRGB(232, 228, 220))
+
+	if yardExp >= 3 then
+		-- Wing 3 North Yard (LOT 13..18) paved right into the meadow North of West Annex!
+		makePart(yardFolder, "NorthYardSidewalk", Vector3.new(54, 0.5, 72), origin * CFrame.new(-118.5, 0.15, -69), Color3.fromRGB(255, 234, 204))
+		makePart(yardFolder, "NorthYardSlab", Vector3.new(46, 0.55, 66), origin * CFrame.new(-118.5, 0.35, -69), Color3.fromRGB(232, 228, 220))
+		makePart(yardFolder, "NorthYardConnector", Vector3.new(46, 0.52, 12), origin * CFrame.new(-118.5, 0.33, -35), Color3.fromRGB(224, 219, 210))
+		makePart(yardFolder, "NorthYardAisle", Vector3.new(7, 0.52, 68), origin * CFrame.new(-95, 0.33, -66), Color3.fromRGB(224, 219, 210))
+	end
 
 	for _, slot in ipairs(Catalog.getYardSlots(yardExp)) do
 		local pos = Layout.getSlotLocalPos(slot.slotId)
@@ -3693,7 +4336,7 @@ return TowerPhysicalBuilder
 ]]></ProtectedString>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="RBX0000000008">
+    <Item class="ModuleScript" referent="RBX0000000010">
       <Properties>
         <string name="Name">WorldBuilder</string>
         <ProtectedString name="Source"><![CDATA[--!strict
@@ -4234,18 +4877,18 @@ function WorldBuilder.buildWorld(): Folder
 
 	local roadCol = Color3.fromRGB(166, 176, 190)
 	local dashCol = Color3.fromRGB(255, 252, 242)
-	local ewRoads = { -356, -216, -92, 92, 216, 356 }
-	local nsRoads = { -536, -402, -268, 268, 402, 536 }
+	local ewRoads = { -416, -276, -92, 92, 276, 416 }
+	local nsRoads = { -596, -462, -268, 268, 462, 596 }
 
 	for _, rz in ipairs(ewRoads) do
 		makePart({
 			name = "AvenueEW",
-			size = Vector3.new(1360, 0.35, 20),
+			size = Vector3.new(1480, 0.35, 20),
 			cframe = CFrame.new(0, 0.06, rz),
 			color = roadCol,
 			parent = roads,
 		})
-		for dx = -620, 620, 20 do
+		for dx = -680, 680, 20 do
 			local nearCross = false
 			for _, rx in ipairs(nsRoads) do
 				if math.abs(dx - rx) < 14 then
@@ -4269,12 +4912,12 @@ function WorldBuilder.buildWorld(): Folder
 	for _, rx in ipairs(nsRoads) do
 		makePart({
 			name = "AvenueNS",
-			size = Vector3.new(20, 0.35, 1160),
+			size = Vector3.new(20, 0.35, 1280),
 			cframe = CFrame.new(rx, 0.06, 0),
 			color = roadCol,
 			parent = roads,
 		})
-		for dz = -520, 520, 20 do
+		for dz = -580, 580, 20 do
 			local nearCross = false
 			for _, rz in ipairs(ewRoads) do
 				if math.abs(dz - rz) < 14 then
@@ -4296,10 +4939,10 @@ function WorldBuilder.buildWorld(): Folder
 	end
 
 	-- Central North & South Connector Boulevards splitting Plots 1/2 and Plots 3/4 cleanly!
-	for _, cz in ipairs({ -300, 300 }) do
+	for _, cz in ipairs({ -346, 346 }) do
 		makePart({
 			name = "CenterConnector",
-			size = Vector3.new(20, 0.35, 420),
+			size = Vector3.new(20, 0.35, 488),
 			cframe = CFrame.new(0, 0.06, cz),
 			color = roadCol,
 			parent = roads,
@@ -4427,18 +5070,18 @@ function WorldBuilder.buildWorld(): Folder
 		Color3.fromRGB(251, 191, 36),
 	}
 
-	-- Sidewalk pads beneath every downtown city block!
+	-- Sidewalk pads beneath every downtown city block (generous room for North Yard Expansion 3 on all 6 plots!)
 	local sidewalkBlocks = {
-		-- North Downtown Ring (z ∈ [-346, -226])
-		{ -526, -412, -346, -226 }, { -392, -278, -346, -226 }, { -258, -10, -346, -226 }, { 10, 258, -346, -226 }, { 278, 392, -346, -226 }, { 412, 526, -346, -226 },
-		-- South Downtown Ring (z ∈ [226, 346])
-		{ -526, -412, 226, 346 }, { -392, -278, 226, 346 }, { -258, -10, 226, 346 }, { 10, 258, 226, 346 }, { 278, 392, 226, 346 }, { 412, 526, 226, 346 },
+		-- North Downtown Ring (z ∈ [-406, -286])
+		{ -586, -472, -406, -286 }, { -452, -278, -406, -286 }, { -258, -10, -406, -286 }, { 10, 258, -406, -286 }, { 278, 452, -406, -286 }, { 472, 586, -406, -286 },
+		-- South Downtown Ring (z ∈ [286, 406])
+		{ -586, -472, 286, 406 }, { -452, -278, 286, 406 }, { -258, -10, 286, 406 }, { 10, 258, 286, 406 }, { 278, 452, 286, 406 }, { 472, 586, 286, 406 },
 		-- West Mid-Blocks (flanking Plot 5) & Far-West Blocks
-		{ -392, -278, -206, -124 }, { -392, -278, 124, 206 },
-		{ -526, -412, -206, -102 }, { -526, -412, -82, 82 }, { -526, -412, 102, 206 },
+		{ -452, -278, -266, -156 }, { -452, -278, 156, 266 },
+		{ -586, -472, -266, -102 }, { -586, -472, -82, 82 }, { -586, -472, 102, 266 },
 		-- East Mid-Blocks (flanking Plot 6) & Far-East Blocks
-		{ 278, 392, -206, -124 }, { 278, 392, 124, 206 },
-		{ 412, 526, -206, -102 }, { 412, 526, -82, 82 }, { 412, 526, 102, 206 },
+		{ 278, 452, -266, -156 }, { 278, 452, 156, 266 },
+		{ 472, 586, -266, -102 }, { 472, 586, -82, 82 }, { 472, 586, 102, 266 },
 	}
 	for _, sb in ipairs(sidewalkBlocks) do
 		addBlockSidewalk(city, sb[1], sb[2], sb[3], sb[4])
@@ -4471,34 +5114,34 @@ function WorldBuilder.buildWorld(): Folder
 	end
 
 	-- Inner North & South Downtown Blocks (right across the boulevards from every player's tower!)
-	placeBlockCluster(-252, -16, -338, -234, 4, 2, 26, 76)
-	placeBlockCluster(16, 252, -338, -234, 4, 2, 28, 82)
-	placeBlockCluster(-252, -16, 234, 338, 4, 2, 22, 62)
-	placeBlockCluster(16, 252, 234, 338, 4, 2, 24, 68)
+	placeBlockCluster(-252, -16, -398, -294, 4, 2, 26, 76)
+	placeBlockCluster(16, 252, -398, -294, 4, 2, 28, 82)
+	placeBlockCluster(-252, -16, 294, 398, 4, 2, 22, 62)
+	placeBlockCluster(16, 252, 294, 398, 4, 2, 24, 68)
 
 	-- Corner Downtown Blocks (NW, NE, SW, SE around Plots 1–6!)
-	placeBlockCluster(-386, -284, -338, -234, 2, 2, 32, 86)
-	placeBlockCluster(284, 386, -338, -234, 2, 2, 34, 92)
-	placeBlockCluster(-386, -284, 234, 338, 2, 2, 26, 68)
-	placeBlockCluster(284, 386, 234, 338, 2, 2, 28, 72)
+	placeBlockCluster(-446, -284, -398, -294, 3, 2, 32, 86)
+	placeBlockCluster(284, 446, -398, -294, 3, 2, 34, 92)
+	placeBlockCluster(-446, -284, 294, 398, 3, 2, 26, 68)
+	placeBlockCluster(284, 446, 294, 398, 3, 2, 28, 72)
 
 	-- Mid-Corner Shop Blocks right next to Plots 1, 2, 3, 4, 5, 6!
-	placeBlockCluster(-386, -284, -200, -130, 2, 1, 22, 46)
-	placeBlockCluster(-386, -284, 130, 200, 2, 1, 22, 46)
-	placeBlockCluster(284, 386, -200, -130, 2, 1, 24, 48)
-	placeBlockCluster(284, 386, 130, 200, 2, 1, 24, 48)
+	placeBlockCluster(-446, -284, -258, -164, 3, 1, 22, 46)
+	placeBlockCluster(-446, -284, 164, 258, 3, 1, 22, 46)
+	placeBlockCluster(284, 446, -258, -164, 3, 1, 24, 48)
+	placeBlockCluster(284, 446, 164, 258, 3, 1, 24, 48)
 
 	-- Far-West & Far-East Boulevard Skylines
-	placeBlockCluster(-520, -418, -200, -108, 2, 1, 34, 78)
-	placeBlockCluster(-520, -418, -76, 76, 2, 3, 30, 88)
-	placeBlockCluster(-520, -418, 108, 200, 2, 1, 28, 70)
-	placeBlockCluster(418, 520, -200, -108, 2, 1, 34, 82)
-	placeBlockCluster(418, 520, -76, 76, 2, 3, 30, 92)
-	placeBlockCluster(418, 520, 108, 200, 2, 1, 28, 72)
+	placeBlockCluster(-580, -478, -258, -108, 2, 2, 34, 78)
+	placeBlockCluster(-580, -478, -76, 76, 2, 3, 30, 88)
+	placeBlockCluster(-580, -478, 108, 258, 2, 2, 28, 70)
+	placeBlockCluster(478, 580, -258, -108, 2, 2, 34, 82)
+	placeBlockCluster(478, 580, -76, 76, 2, 3, 30, 92)
+	placeBlockCluster(478, 580, 108, 258, 2, 2, 28, 72)
 
-	-- Outer Skyline Backdrop Rings (North z ≈ -425, South z ≈ +425) for breathtaking skyscraper horizons!
-	placeBlockCluster(-460, 460, -470, -378, 10, 1, 46, 120)
-	placeBlockCluster(-460, 460, 378, 465, 10, 1, 36, 95)
+	-- Outer Skyline Backdrop Rings (North z ≈ -485, South z ≈ +485) for breathtaking skyscraper horizons!
+	placeBlockCluster(-520, 520, -530, -436, 11, 1, 48, 125)
+	placeBlockCluster(-520, 520, 436, 525, 11, 1, 38, 98)
 
 	-- Cute parked pastel cars along downtown curbs!
 	local parkedList = {
@@ -4547,10 +5190,9 @@ function WorldBuilder.buildWorld(): Folder
 			color = Color3.fromRGB(255, 234, 204),
 			parent = pf,
 		})
-		-- Framing decorative corner trees & flower planters around each skyscraper plot!
+		-- Framing decorative corner trees around each skyscraper plot (keeping North Yard corridor clear!)
 		for _, off in ipairs({
-			Vector3.new(-140, 0.35, -40),
-			Vector3.new(-140, 0.35, 40),
+			Vector3.new(-144, 0.35, 40),
 			Vector3.new(78, 0.35, -40),
 			Vector3.new(78, 0.35, 40),
 		}) do
@@ -4581,20 +5223,20 @@ return WorldBuilder
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterGui" referent="RBX0000000020">
+  <Item class="StarterGui" referent="RBX0000000022">
     <Properties>
       <string name="Name">StarterGui</string>
     </Properties>
   </Item>
-  <Item class="StarterPlayer" referent="RBX0000000021">
+  <Item class="StarterPlayer" referent="RBX0000000023">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="RBX0000000022">
+    <Item class="StarterPlayerScripts" referent="RBX0000000024">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="RBX0000000009">
+      <Item class="LocalScript" referent="RBX0000000011">
         <Properties>
           <string name="Name">CameraController</string>
           <bool name="Disabled">false</bool>
@@ -4808,9 +5450,9 @@ UserInputService.InputChanged:Connect(function(input: InputObject, gameProcessed
 			local fwd = Vector3.new(-math.sin(isoYaw), 0, -math.cos(isoYaw))
 			isoDesiredTarget = isoDesiredTarget - right * (input.Delta.X * scale) + fwd * (input.Delta.Y * scale)
 			isoDesiredTarget = Vector3.new(
-				math.clamp(isoDesiredTarget.X, -165, 115),
+				math.clamp(isoDesiredTarget.X, -170, 115),
 				isoDesiredTarget.Y,
-				math.clamp(isoDesiredTarget.Z, -95, 95)
+				math.clamp(isoDesiredTarget.Z, -130, 95)
 			)
 		end
 	end
@@ -4848,9 +5490,9 @@ RunService.RenderStepped:Connect(function(dt: number)
 		isoDesiredYaw += 1.2 * dt
 	end
 	isoDesiredTarget = Vector3.new(
-		math.clamp(isoDesiredTarget.X, -165, 115),
+		math.clamp(isoDesiredTarget.X, -170, 115),
 		isoDesiredTarget.Y,
-		math.clamp(isoDesiredTarget.Z, -95, 95)
+		math.clamp(isoDesiredTarget.Z, -130, 95)
 	)
 
 	local alpha = math.min(1, dt * 10)
@@ -4872,7 +5514,7 @@ end)
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="LocalScript" referent="RBX0000000010">
+      <Item class="LocalScript" referent="RBX0000000012">
         <Properties>
           <string name="Name">CatAnimator</string>
           <bool name="Disabled">false</bool>
@@ -4941,9 +5583,12 @@ type CatRig = {
 	cratePart: Part?,
 }
 
--- Creates a cute chunky pastel 3D Roblox cat (pure non-colliding anchored parts moved in CFrame)
-local function createCatRig(breed: string, crateColor: Color3?): CatRig
-	local pal = BREED_COLORS[breed] or BREED_COLORS.TABBY
+-- Creates a cute chunky pastel 3D Roblox cat (shimmering Gold Executive coat if GOLDEN_CATS owned!)
+local function createCatRig(breed: string, crateColor: Color3?, isGolden: boolean?): CatRig
+	local pal = if isGolden
+		then { body = Color3.fromRGB(252, 211, 77), accent = Color3.fromRGB(255, 251, 235), ear = Color3.fromRGB(251, 146, 60) }
+		else (BREED_COLORS[breed] or BREED_COLORS.TABBY)
+	local bodyMat: Enum.Material? = if isGolden then Enum.Material.Metal else nil
 	local m = Instance.new("Model")
 	m.Name = "Cat_" .. breed
 	m.Parent = catsFolder
@@ -4958,22 +5603,26 @@ local function createCatRig(breed: string, crateColor: Color3?): CatRig
 	-- Grounded soft contact shadow disc
 	add("Shadow", Vector3.new(2.2, 0.08, 2.2), CFrame.new(0, 0.05, 0), Color3.fromRGB(115, 128, 118), Enum.PartType.Cylinder)
 	-- Chubby body
-	add("Body", Vector3.new(1.8, 1.5, 2.1), CFrame.new(0, 1.15, 0), pal.body, Enum.PartType.Ball)
+	add("Body", Vector3.new(1.8, 1.5, 2.1), CFrame.new(0, 1.15, 0), pal.body, Enum.PartType.Ball, bodyMat)
 	add("Belly", Vector3.new(1.3, 1.0, 1.3), CFrame.new(0, 1.0, 0.55), pal.accent, Enum.PartType.Ball)
 	-- Cute round head
-	add("Head", Vector3.new(1.9, 1.7, 1.8), CFrame.new(0, 2.35, 0.35), pal.body, Enum.PartType.Ball)
+	add("Head", Vector3.new(1.9, 1.7, 1.8), CFrame.new(0, 2.35, 0.35), pal.body, Enum.PartType.Ball, bodyMat)
 	-- Triangular-ish cat ears
-	add("EarL", Vector3.new(0.55, 0.65, 0.45), CFrame.new(-0.58, 3.25, 0.3) * CFrame.Angles(0, 0, math.rad(14)), pal.body)
-	add("EarR", Vector3.new(0.55, 0.65, 0.45), CFrame.new(0.58, 3.25, 0.3) * CFrame.Angles(0, 0, math.rad(-14)), pal.body)
+	add("EarL", Vector3.new(0.55, 0.65, 0.45), CFrame.new(-0.58, 3.25, 0.3) * CFrame.Angles(0, 0, math.rad(14)), pal.body, nil, bodyMat)
+	add("EarR", Vector3.new(0.55, 0.65, 0.45), CFrame.new(0.58, 3.25, 0.3) * CFrame.Angles(0, 0, math.rad(-14)), pal.body, nil, bodyMat)
 	add("EarInL", Vector3.new(0.3, 0.4, 0.15), CFrame.new(-0.58, 3.23, 0.48) * CFrame.Angles(0, 0, math.rad(14)), pal.ear)
 	add("EarInR", Vector3.new(0.3, 0.4, 0.15), CFrame.new(0.58, 3.23, 0.48) * CFrame.Angles(0, 0, math.rad(-14)), pal.ear)
 	-- Eyes & little pink nose
-	local eyeCol = if breed == "VOID" then Color3.fromRGB(250, 210, 70) else Color3.fromRGB(32, 28, 26)
+	local eyeCol = if breed == "VOID" and not isGolden then Color3.fromRGB(250, 210, 70) else Color3.fromRGB(32, 28, 26)
 	add("EyeL", Vector3.new(0.24, 0.28, 0.15), CFrame.new(-0.42, 2.45, 1.18), eyeCol, Enum.PartType.Ball)
 	add("EyeR", Vector3.new(0.24, 0.28, 0.15), CFrame.new(0.42, 2.45, 1.18), eyeCol, Enum.PartType.Ball)
 	add("Nose", Vector3.new(0.22, 0.16, 0.14), CFrame.new(0, 2.22, 1.24), Color3.fromRGB(255, 148, 168), Enum.PartType.Ball)
 	-- Tail
-	add("Tail", Vector3.new(0.38, 1.2, 0.38), CFrame.new(0, 1.65, -1.15) * CFrame.Angles(math.rad(-28), 0, 0), pal.body)
+	add("Tail", Vector3.new(0.38, 1.2, 0.38), CFrame.new(0, 1.65, -1.15) * CFrame.Angles(math.rad(-28), 0, 0), pal.body, nil, bodyMat)
+	-- Cute tiny golden crown if GOLDEN_CATS pass is active!
+	if isGolden then
+		add("Crown", Vector3.new(0.85, 0.42, 0.85), CFrame.new(0, 3.45, 0.35), Color3.fromRGB(250, 204, 21), nil, Enum.Material.Neon)
+	end
 
 	local cratePart: Part? = nil
 	if crateColor then
@@ -5057,8 +5706,8 @@ spawnStreetCar(Color3.fromRGB(251, 146, 60), "X", 87, -180, -480, 480, 1, 26)
 spawnStreetCar(Color3.fromRGB(167, 139, 250), "X", 97, 220, -480, 480, -1, 24)
 spawnStreetCar(Color3.fromRGB(250, 198, 72), "Z", -263, -240, -390, 390, 1, 24)
 spawnStreetCar(Color3.fromRGB(116, 212, 152), "Z", 273, 210, -390, 390, -1, 26)
-spawnStreetCar(Color3.fromRGB(244, 114, 182), "X", -211, -340, -490, 490, 1, 27)
-spawnStreetCar(Color3.fromRGB(56, 189, 248), "X", 221, 310, -490, 490, -1, 25)
+spawnStreetCar(Color3.fromRGB(244, 114, 182), "X", -271, -340, -540, 540, 1, 27)
+spawnStreetCar(Color3.fromRGB(56, 189, 248), "X", 281, 310, -540, 540, -1, 25)
 
 -- === WORKING CATS, COURIER CATS & AMENITY/ROOFTOP SOCIAL CATS ===
 type WorkCat = {
@@ -5110,6 +5759,8 @@ local function rebuildCatsForSnapshot(snap: any)
 		return
 	end
 	local origin = Layout.getPlotOriginCFrame(snap.plotIndex) :: CFrame
+	local isGolden = type(snap.ownedPasses) == "table" and snap.ownedPasses.GOLDEN_CATS == true
+	local isTurbo = type(snap.ownedPasses) == "table" and snap.ownedPasses.TURBO_COURIERS == true
 	local nodeById: { [string]: any } = {}
 	for _, n in ipairs(snap.nodes) do
 		nodeById[n.id] = n
@@ -5131,7 +5782,7 @@ local function rebuildCatsForSnapshot(snap: any)
 					local oz = math.sin(ang) * 4.5
 					local cf = origin * CFrame.new(pos.x + ox, 0.95, pos.z + oz) * CFrame.Angles(0, ang + math.pi, 0)
 					table.insert(workCats, {
-						rig = createCatRig(bp.catBreed or "TABBY", nil),
+						rig = createCatRig(bp.catBreed or "TABBY", nil, isGolden),
 						nodeId = n.id,
 						floor = 1,
 						baseCF = cf,
@@ -5146,7 +5797,7 @@ local function rebuildCatsForSnapshot(snap: any)
 							-- Sit neatly in front of desk facing monitor!
 							local cf = origin * CFrame.new(pos.x + rx, pos.y + 1.25, pos.z + rz + 2.2) * CFrame.Angles(0, math.pi, 0)
 							table.insert(workCats, {
-								rig = createCatRig(bp.catBreed or "TABBY", nil),
+								rig = createCatRig(bp.catBreed or "TABBY", nil, isGolden),
 								nodeId = n.id,
 								floor = n.floor,
 								baseCF = cf,
@@ -5182,7 +5833,7 @@ local function rebuildCatsForSnapshot(snap: any)
 				local crateCol = if resDef then Catalog.hexToColor3(resDef.colorHex) else Color3.fromRGB(234, 88, 12)
 				local breed = courierBreeds[((i - 1) % #courierBreeds) + 1]
 				table.insert(couriers, {
-					rig = createCatRig(breed, crateCol),
+					rig = createCatRig(breed, crateCol, isGolden),
 					edgeId = edge.id,
 					aFloor = math.max(1, fromN.floor),
 					bFloor = math.max(1, toN.floor),
@@ -5191,7 +5842,7 @@ local function rebuildCatsForSnapshot(snap: any)
 					progress = (i * 0.23) % 1,
 					dir = 1,
 					carrying = true,
-					speed = 24 + (i % 5) * 2.5,
+					speed = (24 + (i % 5) * 2.5) * (if isTurbo then 1.8 else 1.0),
 				})
 			end
 		end
@@ -5200,7 +5851,7 @@ local function rebuildCatsForSnapshot(snap: any)
 	local floorsUnlocked = snap.floorsUnlocked or 1
 	local function addSocial(breed: string, floor: number, lx: number, ly: number, lz: number, yawRad: number, mode: string, phase: number)
 		table.insert(socialCats, {
-			rig = createCatRig(breed, nil),
+			rig = createCatRig(breed, nil, isGolden),
 			floor = floor,
 			baseCF = origin * CFrame.new(lx, ly, lz) * CFrame.Angles(0, yawRad, 0),
 			phase = phase,
@@ -5519,7 +6170,7 @@ local _ = localPlayer
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="RBX0000000011">
+      <Item class="ModuleScript" referent="RBX0000000013">
         <Properties>
           <string name="Name">ClientState</string>
           <ProtectedString name="Source"><![CDATA[--!strict
@@ -5636,7 +6287,7 @@ return ClientState
 ]]></ProtectedString>
         </Properties>
       </Item>
-      <Item class="LocalScript" referent="RBX0000000012">
+      <Item class="LocalScript" referent="RBX0000000014">
         <Properties>
           <string name="Name">HudController</string>
           <bool name="Disabled">false</bool>
@@ -5663,6 +6314,7 @@ end)
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Catalog = require(Shared:WaitForChild("Catalog"))
 local SimEngine = require(Shared:WaitForChild("SimEngine"))
+local MonetizationConfig = require(Shared:WaitForChild("MonetizationConfig"))
 local ClientState = require(script.Parent:WaitForChild("ClientState"))
 
 local localPlayer = Players.LocalPlayer
@@ -5788,52 +6440,57 @@ local aiLbl = makeStatChip(502, 92, "AI AUTOPILOT")
 local ordersLbl = makeStatChip(600, 74, "ORDERS")
 
 -- Top-right action buttons (fixed widths so nothing shifts!)
-local btnHolder = makeFrame(topBar, "Buttons", UDim2.new(0, 624, 1, 0), UDim2.new(1, -632, 0, 0), C_CREAM)
+local btnHolder = makeFrame(topBar, "Buttons", UDim2.new(0, 710, 1, 0), UDim2.new(1, -718, 0, 0), C_CREAM)
 btnHolder.BackgroundTransparency = 1
 local btnLayout = Instance.new("UIListLayout")
 btnLayout.FillDirection = Enum.FillDirection.Horizontal
 btnLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
 btnLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-btnLayout.Padding = UDim.new(0, 6)
+btnLayout.Padding = UDim.new(0, 5)
 btnLayout.Parent = btnHolder
 
-local activeModal: string? = nil -- "RESEARCH" | "CONTRACTS" | "ROUTES" | nil
+local activeModal: string? = nil -- "RESEARCH" | "CONTRACTS" | "ROUTES" | "SHOP" | nil
 local buildTab = 1 -- 1=SUPPLY, 2=CRAFT, 3=SELL, 4=AI
 local leftExpanded = true
 local refreshAll: () -> ()
 
-local quickStartBtn = makeButton(btnHolder, "⚡ QUICK START", UDim2.fromOffset(108, 30), UDim2.new(), C_AMBER, C_TEXT, function()
+local quickStartBtn = makeButton(btnHolder, "⚡ QUICK START", UDim2.fromOffset(102, 30), UDim2.new(), C_AMBER, C_TEXT, function()
 	ClientState.invoke("quickStart")
 end)
 
-local camModeBtn = makeButton(btnHolder, "🎥 ISO VIEW", UDim2.fromOffset(92, 30), UDim2.new(), C_SKY_BG, Color3.fromRGB(12, 74, 110), function()
+local shopBtn = makeButton(btnHolder, "🛒 SHOP", UDim2.fromOffset(88, 30), UDim2.new(), Color3.fromRGB(236, 72, 153), Color3.new(1, 1, 1), function()
+	activeModal = if activeModal == "SHOP" then nil else "SHOP"
+	refreshAll()
+end)
+
+local camModeBtn = makeButton(btnHolder, "🎥 ISO VIEW", UDim2.fromOffset(86, 30), UDim2.new(), C_SKY_BG, Color3.fromRGB(12, 74, 110), function()
 	ClientState.setCameraMode(if ClientState.cameraMode == "ISO" then "WALK" else "ISO")
 end)
 addStroke(camModeBtn, C_SKY, 1.5)
 
-local researchBtn = makeButton(btnHolder, "🔬 RESEARCH", UDim2.fromOffset(98, 30), UDim2.new(), C_GREEN, Color3.new(1, 1, 1), function()
+local researchBtn = makeButton(btnHolder, "🔬 RESEARCH", UDim2.fromOffset(96, 30), UDim2.new(), C_GREEN, Color3.new(1, 1, 1), function()
 	activeModal = if activeModal == "RESEARCH" then nil else "RESEARCH"
 	refreshAll()
 end)
 
-local routesBtn = makeButton(btnHolder, "🐾 ROUTES", UDim2.fromOffset(88, 30), UDim2.new(), C_CARD, C_TEXT, function()
+local routesBtn = makeButton(btnHolder, "🐾 ROUTES", UDim2.fromOffset(82, 30), UDim2.new(), C_CARD, C_TEXT, function()
 	activeModal = if activeModal == "ROUTES" then nil else "ROUTES"
 	refreshAll()
 end)
 addStroke(routesBtn, C_BORDER, 1.5)
 
-local contractsBtn = makeButton(btnHolder, "📋 ORDERS", UDim2.fromOffset(86, 30), UDim2.new(), C_CARD, C_TEXT, function()
+local contractsBtn = makeButton(btnHolder, "📋 ORDERS", UDim2.fromOffset(82, 30), UDim2.new(), C_CARD, C_TEXT, function()
 	activeModal = if activeModal == "CONTRACTS" then nil else "CONTRACTS"
 	refreshAll()
 end)
 addStroke(contractsBtn, C_BORDER, 1.5)
 
-local tagsBtn = makeButton(btnHolder, "🏷️ TAGS", UDim2.fromOffset(66, 30), UDim2.new(), C_CARD, C_TEXT, function()
+local tagsBtn = makeButton(btnHolder, "🏷️ TAGS", UDim2.fromOffset(62, 30), UDim2.new(), C_CARD, C_TEXT, function()
 	ClientState.setShowTags(not ClientState.showTags)
 end)
 addStroke(tagsBtn, C_BORDER, 1.5)
 
-local loanBtn = makeButton(btnHolder, "+$500", UDim2.fromOffset(58, 30), UDim2.new(), C_CARD, C_TEXT, function()
+local loanBtn = makeButton(btnHolder, "+$500", UDim2.fromOffset(54, 30), UDim2.new(), C_CARD, C_TEXT, function()
 	local snap = ClientState.snapshot
 	if snap and (snap.debt or 0) > 0 and snap.cash >= 100 then
 		ClientState.invoke("repayDebt")
@@ -6050,9 +6707,26 @@ local function refreshTopAndTicker()
 		routesBtn.BackgroundColor3 = C_CARD
 	end
 
-	-- Ticker bar
+	local dailyReady = snap.dailyStatus and snap.dailyStatus.canClaim == true
+	if dailyReady then
+		shopBtn.Text = "🎁 DAILY!"
+		shopBtn.BackgroundColor3 = Color3.fromRGB(236, 72, 153)
+	else
+		shopBtn.Text = "🛒 SHOP"
+		shopBtn.BackgroundColor3 = Color3.fromRGB(139, 92, 246)
+	end
+
+	-- Ticker bar (Server-Wide Bull Market takes celebratory top billing!)
 	local hasForecast = SimEngine.hasUpgrade(snap, "INSIDER_FORECAST") or snap.activeAiTier >= 2
-	if mkt and mkt.activeShock then
+	if mkt and mkt.bullMarket and (mkt.bullMarket.remainingSec or 0) > 0 then
+		tickerBar.BackgroundColor3 = Color3.fromRGB(209, 250, 229)
+		tickerLbl.TextColor3 = Color3.fromRGB(6, 95, 70)
+		tickerLbl.Text = string.format(
+			"🚀 SERVER BULL MARKET (+50%% ALL PRICES!) launched by %s · %ds left!",
+			mkt.bullMarket.buyerName or "CEO",
+			math.ceil(mkt.bullMarket.remainingSec)
+		)
+	elseif mkt and mkt.activeShock then
 		tickerBar.BackgroundColor3 = C_AMBER_BG
 		tickerLbl.TextColor3 = Color3.fromRGB(146, 64, 14)
 		tickerLbl.Text = string.format(
@@ -6124,11 +6798,14 @@ local function refreshLeftPanel()
 		addStroke(b, if canAfford then C_SKY else C_BORDER, 1)
 	end
 
-	if (snap.yardExpansions or 1) < Catalog.MAX_YARD_EXPANSIONS then
-		local canY = snap.cash >= Catalog.YARD_EXPANSION_COST
+	local curYard = snap.yardExpansions or 1
+	if curYard < Catalog.MAX_YARD_EXPANSIONS then
+		local yCost = Catalog.getNextYardExpansionCost(curYard)
+		local canY = snap.cash >= yCost
+		local yName = if curYard == 1 then "WEST YARD" else "NORTH YARD"
 		local yb = makeButton(
 			floorsScroll,
-			string.format("+ WEST YARD (+6 LOTS · %s)", Catalog.formatMoney(Catalog.YARD_EXPANSION_COST)),
+			string.format("+ %s (+6 LOTS · %s)", yName, Catalog.formatMoney(yCost)),
 			UDim2.new(1, -6, 0, 26),
 			UDim2.new(),
 			if canY then C_AMBER_BG else C_CARD,
@@ -6609,6 +7286,69 @@ local function refreshModal()
 				ClientState.invoke("upgradeEdge", e.id)
 			end)
 		end
+	elseif activeModal == "SHOP" then
+		modalTitle.Text = "🛒 PAW STREET VIP SHOP & DAILY REWARDS"
+
+		-- 1. 7-Day Daily Streak Card!
+		local ds = snap.dailyStatus or { canClaim = true, nextDay = 1, rewardCash = 400, cooldownSec = 0, streak = 0 }
+		local dailyCard = makeFrame(modalScroll, "DailyCard", UDim2.new(1, -10, 0, 108), UDim2.new(), Color3.fromRGB(253, 242, 248), 10)
+		addStroke(dailyCard, Color3.fromRGB(244, 114, 182), 1.5)
+		makeLabel(dailyCard, string.format("🎁 7-DAY DAILY LOGIN STREAK (Streak: %d/7)", ds.streak or 0), UDim2.new(0.65, 0, 0, 20), UDim2.fromOffset(10, 6), Enum.Font.GothamBlack, 12, Color3.fromRGB(131, 24, 67))
+		if ds.canClaim then
+			makeButton(dailyCard, "CLAIM " .. Catalog.formatMoney(ds.rewardCash), UDim2.fromOffset(136, 28), UDim2.new(1, -146, 0, 6), C_GREEN, Color3.new(1, 1, 1), function()
+				ClientState.invoke("claimDaily")
+			end)
+		else
+			local hrs = math.floor((ds.cooldownSec or 0) / 3600)
+			local mins = math.floor(((ds.cooldownSec or 0) % 3600) / 60)
+			makeLabel(dailyCard, string.format("Next in %dh %dm", hrs, mins), UDim2.fromOffset(136, 24), UDim2.new(1, -146, 0, 8), Enum.Font.GothamBold, 11, C_MUTED, Enum.TextXAlignment.Right)
+		end
+
+		-- 7 Day Escalating Chips
+		for i, dr in ipairs(MonetizationConfig.DAILY_REWARDS) do
+			local chipW = 68
+			local claimed = i <= (ds.streak or 0) and not (ds.canClaim and ds.nextDay == 1)
+			local isCurrent = ds.canClaim and i == ds.nextDay
+			local bg = if claimed
+				then Color3.fromRGB(209, 250, 229)
+				elseif isCurrent then Color3.fromRGB(254, 240, 138)
+				else Color3.new(1, 1, 1)
+			local chip = makeFrame(dailyCard, "Day_" .. tostring(i), UDim2.fromOffset(chipW, 56), UDim2.fromOffset(10 + (i - 1) * (chipW + 5), 42), bg, 8)
+			addStroke(chip, if isCurrent then C_AMBER elseif claimed then C_GREEN else C_BORDER, if isCurrent then 2 else 1)
+			makeLabel(chip, "DAY " .. tostring(dr.day), UDim2.new(1, 0, 0, 16), UDim2.fromOffset(0, 6), Enum.Font.GothamBold, 9, C_MUTED, Enum.TextXAlignment.Center)
+			makeLabel(chip, if claimed then "✓" else dr.label, UDim2.new(1, 0, 0, 24), UDim2.fromOffset(0, 24), Enum.Font.GothamBlack, 12, if claimed then C_GREEN_DARK else C_TEXT, Enum.TextXAlignment.Center)
+		end
+
+		-- 2. Permanent Gamepasses
+		makeLabel(modalScroll, "👑 PERMANENT GAMEPASSES", UDim2.new(1, -10, 0, 20), UDim2.new(), Enum.Font.GothamBlack, 11, C_MUTED)
+		for _, gp in ipairs(MonetizationConfig.GAMEPASSES) do
+			local owned = type(snap.ownedPasses) == "table" and snap.ownedPasses[gp.key] == true
+			local accent = Catalog.hexToColor3(gp.colorHex)
+			local row = makeFrame(modalScroll, "GP_" .. gp.key, UDim2.new(1, -10, 0, 62), UDim2.new(), if owned then Color3.fromRGB(236, 253, 245) else C_CARD, 9)
+			addStroke(row, if owned then C_GREEN else accent, 1.5)
+			makeLabel(row, gp.icon .. " " .. gp.name, UDim2.new(0.68, 0, 0, 20), UDim2.fromOffset(10, 6), Enum.Font.GothamBlack, 13, C_TEXT)
+			makeLabel(row, gp.description, UDim2.new(0.68, 0, 0, 28), UDim2.fromOffset(10, 27), Enum.Font.GothamMedium, 10, C_MUTED).TextWrapped = true
+			if owned then
+				makeLabel(row, "✓ OWNED", UDim2.fromOffset(116, 32), UDim2.new(1, -126, 0, 15), Enum.Font.GothamBlack, 12, C_GREEN_DARK, Enum.TextXAlignment.Right)
+			else
+				makeButton(row, string.format("R$ %d · BUY", gp.robux), UDim2.fromOffset(124, 34), UDim2.new(1, -134, 0, 14), accent, Color3.new(1, 1, 1), function()
+					ClientState.invoke("buyPass", gp.key)
+				end)
+			end
+		end
+
+		-- 3. Server Events & Cash Boosts (Developer Products)
+		makeLabel(modalScroll, "🚀 SERVER EVENTS & TREASURY BOOSTS", UDim2.new(1, -10, 0, 20), UDim2.new(), Enum.Font.GothamBlack, 11, C_MUTED)
+		for _, prod in ipairs(MonetizationConfig.DEV_PRODUCTS) do
+			local accent = Catalog.hexToColor3(prod.colorHex)
+			local row = makeFrame(modalScroll, "PR_" .. prod.key, UDim2.new(1, -10, 0, 58), UDim2.new(), C_CARD, 9)
+			addStroke(row, accent, 1.5)
+			makeLabel(row, prod.icon .. " " .. prod.name, UDim2.new(0.68, 0, 0, 20), UDim2.fromOffset(10, 6), Enum.Font.GothamBlack, 12, C_TEXT)
+			makeLabel(row, prod.description, UDim2.new(0.68, 0, 0, 26), UDim2.fromOffset(10, 26), Enum.Font.GothamMedium, 10, C_MUTED).TextWrapped = true
+			makeButton(row, string.format("R$ %d · BUY", prod.robux), UDim2.fromOffset(124, 32), UDim2.new(1, -134, 0, 13), accent, Color3.new(1, 1, 1), function()
+				ClientState.invoke("buyProduct", prod.key)
+			end)
+		end
 	end
 end
 
@@ -6660,7 +7400,16 @@ refreshAll = function()
 		lastInspKey = ik
 		refreshInspector()
 	end
-	local mk = tostring(activeModal or "") .. "|" .. tostring(snap.structureRev) .. "|" .. tostring(#snap.contracts) .. "|" .. tostring(snap.jamCount) .. "|" .. tostring(#snap.unlockedTechs) .. "|" .. tostring(#snap.upgrades) .. "|" .. tostring(math.floor(snap.cash / 50))
+	local passSig = ""
+	if type(snap.ownedPasses) == "table" then
+		for k, v in pairs(snap.ownedPasses) do
+			if v then
+				passSig ..= k .. ","
+			end
+		end
+	end
+	local dailySig = if snap.dailyStatus then (tostring(snap.dailyStatus.canClaim) .. ":" .. tostring(snap.dailyStatus.streak)) else ""
+	local mk = tostring(activeModal or "") .. "|" .. tostring(snap.structureRev) .. "|" .. tostring(#snap.contracts) .. "|" .. tostring(snap.jamCount) .. "|" .. tostring(#snap.unlockedTechs) .. "|" .. tostring(#snap.upgrades) .. "|" .. tostring(math.floor(snap.cash / 50)) .. "|" .. passSig .. "|" .. dailySig
 	if mk ~= lastModalKey then
 		lastModalKey = mk
 		refreshModal()
@@ -6692,7 +7441,7 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="SoundService" referent="RBX0000000023">
+  <Item class="SoundService" referent="RBX0000000025">
     <Properties>
       <string name="Name">SoundService</string>
     </Properties>

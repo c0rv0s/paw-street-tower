@@ -556,9 +556,24 @@ function TowerPhysicalBuilder.rebuildPlot(plotFolder: Folder, state: any, ownerP
 		nodeBySlot[n.slotId] = n
 	end
 
-	-- 1. OWNER SIGNBOARD ON FRONT SIDEWALK
-	local signPost = makePart(dyn, "OwnerSignPost", Vector3.new(1.2, 10, 1.2), origin * CFrame.new(-30, 5, 40), Color3.fromRGB(92, 104, 120))
-	local signBoard = makePart(dyn, "OwnerSign", Vector3.new(22, 5.5, 0.8), origin * CFrame.new(-30, 10.5, 40), Color3.fromRGB(255, 253, 245))
+	-- 1. OWNER SIGNBOARD ON FRONT SIDEWALK (Gleaming Golden VIP Plaque if VIP_CEO owned!)
+	local isVip = type(state.ownedPasses) == "table" and state.ownedPasses.VIP_CEO == true
+	local signPost = makePart(
+		dyn,
+		"OwnerSignPost",
+		Vector3.new(1.2, 10, 1.2),
+		origin * CFrame.new(-30, 5, 40),
+		if isVip then Color3.fromRGB(245, 158, 11) else Color3.fromRGB(92, 104, 120),
+		if isVip then Enum.Material.Metal else Enum.Material.SmoothPlastic
+	)
+	local signBoard = makePart(
+		dyn,
+		"OwnerSign",
+		Vector3.new(24, 5.8, 0.9),
+		origin * CFrame.new(-30, 10.5, 40),
+		if isVip then Color3.fromRGB(253, 224, 71) else Color3.fromRGB(255, 253, 245),
+		if isVip then Enum.Material.Neon else Enum.Material.SmoothPlastic
+	)
 	local sGui = Instance.new("SurfaceGui")
 	sGui.Face = Enum.NormalId.Front
 	sGui.Parent = signBoard
@@ -567,12 +582,13 @@ function TowerPhysicalBuilder.rebuildPlot(plotFolder: Folder, state: any, ownerP
 	sTxt.BackgroundTransparency = 1
 	sTxt.Font = Enum.Font.GothamBlack
 	sTxt.TextScaled = true
-	sTxt.TextColor3 = Color3.fromRGB(45, 36, 27)
-	sTxt.Text = "🐾 " .. (if ownerName ~= "" then ownerName .. "'s Tower" else "Paw Street Tower")
+	sTxt.TextColor3 = if isVip then Color3.fromRGB(120, 53, 15) else Color3.fromRGB(45, 36, 27)
+	local prefix = if isVip then "👑 VIP · " else "🐾 "
+	sTxt.Text = prefix .. (if ownerName ~= "" then ownerName .. "'s Tower" else "Paw Street Tower")
 	sTxt.Parent = sGui
 	local _ = signPost
 
-	-- 2. OUTDOOR CONCRETE YARD (Wing 1 + optional West Annex Wing 2 = 12 Lots!)
+	-- 2. OUTDOOR CONCRETE YARD (Wing 1 LOT 01-06 + West Annex LOT 07-12 + North Yard LOT 13-18!)
 	local yardFolder = Instance.new("Folder")
 	yardFolder.Name = "Yard"
 	yardFolder.Parent = dyn
@@ -581,6 +597,14 @@ function TowerPhysicalBuilder.rebuildPlot(plotFolder: Folder, state: any, ownerP
 	local yardW = if yardExp >= 2 then 94 else 46
 	local yardCenterX = if yardExp >= 2 then -94 else -70
 	makePart(yardFolder, "YardSlab", Vector3.new(yardW, 0.55, 70), origin * CFrame.new(yardCenterX, 0.35, 0), Color3.fromRGB(232, 228, 220))
+
+	if yardExp >= 3 then
+		-- Wing 3 North Yard (LOT 13..18) paved right into the meadow North of West Annex!
+		makePart(yardFolder, "NorthYardSidewalk", Vector3.new(54, 0.5, 72), origin * CFrame.new(-118.5, 0.15, -69), Color3.fromRGB(255, 234, 204))
+		makePart(yardFolder, "NorthYardSlab", Vector3.new(46, 0.55, 66), origin * CFrame.new(-118.5, 0.35, -69), Color3.fromRGB(232, 228, 220))
+		makePart(yardFolder, "NorthYardConnector", Vector3.new(46, 0.52, 12), origin * CFrame.new(-118.5, 0.33, -35), Color3.fromRGB(224, 219, 210))
+		makePart(yardFolder, "NorthYardAisle", Vector3.new(7, 0.52, 68), origin * CFrame.new(-95, 0.33, -66), Color3.fromRGB(224, 219, 210))
+	end
 
 	for _, slot in ipairs(Catalog.getYardSlots(yardExp)) do
 		local pos = Layout.getSlotLocalPos(slot.slotId)

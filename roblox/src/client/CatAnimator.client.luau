@@ -63,9 +63,12 @@ type CatRig = {
 	cratePart: Part?,
 }
 
--- Creates a cute chunky pastel 3D Roblox cat (pure non-colliding anchored parts moved in CFrame)
-local function createCatRig(breed: string, crateColor: Color3?): CatRig
-	local pal = BREED_COLORS[breed] or BREED_COLORS.TABBY
+-- Creates a cute chunky pastel 3D Roblox cat (shimmering Gold Executive coat if GOLDEN_CATS owned!)
+local function createCatRig(breed: string, crateColor: Color3?, isGolden: boolean?): CatRig
+	local pal = if isGolden
+		then { body = Color3.fromRGB(252, 211, 77), accent = Color3.fromRGB(255, 251, 235), ear = Color3.fromRGB(251, 146, 60) }
+		else (BREED_COLORS[breed] or BREED_COLORS.TABBY)
+	local bodyMat: Enum.Material? = if isGolden then Enum.Material.Metal else nil
 	local m = Instance.new("Model")
 	m.Name = "Cat_" .. breed
 	m.Parent = catsFolder
@@ -80,22 +83,26 @@ local function createCatRig(breed: string, crateColor: Color3?): CatRig
 	-- Grounded soft contact shadow disc
 	add("Shadow", Vector3.new(2.2, 0.08, 2.2), CFrame.new(0, 0.05, 0), Color3.fromRGB(115, 128, 118), Enum.PartType.Cylinder)
 	-- Chubby body
-	add("Body", Vector3.new(1.8, 1.5, 2.1), CFrame.new(0, 1.15, 0), pal.body, Enum.PartType.Ball)
+	add("Body", Vector3.new(1.8, 1.5, 2.1), CFrame.new(0, 1.15, 0), pal.body, Enum.PartType.Ball, bodyMat)
 	add("Belly", Vector3.new(1.3, 1.0, 1.3), CFrame.new(0, 1.0, 0.55), pal.accent, Enum.PartType.Ball)
 	-- Cute round head
-	add("Head", Vector3.new(1.9, 1.7, 1.8), CFrame.new(0, 2.35, 0.35), pal.body, Enum.PartType.Ball)
+	add("Head", Vector3.new(1.9, 1.7, 1.8), CFrame.new(0, 2.35, 0.35), pal.body, Enum.PartType.Ball, bodyMat)
 	-- Triangular-ish cat ears
-	add("EarL", Vector3.new(0.55, 0.65, 0.45), CFrame.new(-0.58, 3.25, 0.3) * CFrame.Angles(0, 0, math.rad(14)), pal.body)
-	add("EarR", Vector3.new(0.55, 0.65, 0.45), CFrame.new(0.58, 3.25, 0.3) * CFrame.Angles(0, 0, math.rad(-14)), pal.body)
+	add("EarL", Vector3.new(0.55, 0.65, 0.45), CFrame.new(-0.58, 3.25, 0.3) * CFrame.Angles(0, 0, math.rad(14)), pal.body, nil, bodyMat)
+	add("EarR", Vector3.new(0.55, 0.65, 0.45), CFrame.new(0.58, 3.25, 0.3) * CFrame.Angles(0, 0, math.rad(-14)), pal.body, nil, bodyMat)
 	add("EarInL", Vector3.new(0.3, 0.4, 0.15), CFrame.new(-0.58, 3.23, 0.48) * CFrame.Angles(0, 0, math.rad(14)), pal.ear)
 	add("EarInR", Vector3.new(0.3, 0.4, 0.15), CFrame.new(0.58, 3.23, 0.48) * CFrame.Angles(0, 0, math.rad(-14)), pal.ear)
 	-- Eyes & little pink nose
-	local eyeCol = if breed == "VOID" then Color3.fromRGB(250, 210, 70) else Color3.fromRGB(32, 28, 26)
+	local eyeCol = if breed == "VOID" and not isGolden then Color3.fromRGB(250, 210, 70) else Color3.fromRGB(32, 28, 26)
 	add("EyeL", Vector3.new(0.24, 0.28, 0.15), CFrame.new(-0.42, 2.45, 1.18), eyeCol, Enum.PartType.Ball)
 	add("EyeR", Vector3.new(0.24, 0.28, 0.15), CFrame.new(0.42, 2.45, 1.18), eyeCol, Enum.PartType.Ball)
 	add("Nose", Vector3.new(0.22, 0.16, 0.14), CFrame.new(0, 2.22, 1.24), Color3.fromRGB(255, 148, 168), Enum.PartType.Ball)
 	-- Tail
-	add("Tail", Vector3.new(0.38, 1.2, 0.38), CFrame.new(0, 1.65, -1.15) * CFrame.Angles(math.rad(-28), 0, 0), pal.body)
+	add("Tail", Vector3.new(0.38, 1.2, 0.38), CFrame.new(0, 1.65, -1.15) * CFrame.Angles(math.rad(-28), 0, 0), pal.body, nil, bodyMat)
+	-- Cute tiny golden crown if GOLDEN_CATS pass is active!
+	if isGolden then
+		add("Crown", Vector3.new(0.85, 0.42, 0.85), CFrame.new(0, 3.45, 0.35), Color3.fromRGB(250, 204, 21), nil, Enum.Material.Neon)
+	end
 
 	local cratePart: Part? = nil
 	if crateColor then
@@ -179,8 +186,8 @@ spawnStreetCar(Color3.fromRGB(251, 146, 60), "X", 87, -180, -480, 480, 1, 26)
 spawnStreetCar(Color3.fromRGB(167, 139, 250), "X", 97, 220, -480, 480, -1, 24)
 spawnStreetCar(Color3.fromRGB(250, 198, 72), "Z", -263, -240, -390, 390, 1, 24)
 spawnStreetCar(Color3.fromRGB(116, 212, 152), "Z", 273, 210, -390, 390, -1, 26)
-spawnStreetCar(Color3.fromRGB(244, 114, 182), "X", -211, -340, -490, 490, 1, 27)
-spawnStreetCar(Color3.fromRGB(56, 189, 248), "X", 221, 310, -490, 490, -1, 25)
+spawnStreetCar(Color3.fromRGB(244, 114, 182), "X", -271, -340, -540, 540, 1, 27)
+spawnStreetCar(Color3.fromRGB(56, 189, 248), "X", 281, 310, -540, 540, -1, 25)
 
 -- === WORKING CATS, COURIER CATS & AMENITY/ROOFTOP SOCIAL CATS ===
 type WorkCat = {
@@ -232,6 +239,8 @@ local function rebuildCatsForSnapshot(snap: any)
 		return
 	end
 	local origin = Layout.getPlotOriginCFrame(snap.plotIndex) :: CFrame
+	local isGolden = type(snap.ownedPasses) == "table" and snap.ownedPasses.GOLDEN_CATS == true
+	local isTurbo = type(snap.ownedPasses) == "table" and snap.ownedPasses.TURBO_COURIERS == true
 	local nodeById: { [string]: any } = {}
 	for _, n in ipairs(snap.nodes) do
 		nodeById[n.id] = n
@@ -253,7 +262,7 @@ local function rebuildCatsForSnapshot(snap: any)
 					local oz = math.sin(ang) * 4.5
 					local cf = origin * CFrame.new(pos.x + ox, 0.95, pos.z + oz) * CFrame.Angles(0, ang + math.pi, 0)
 					table.insert(workCats, {
-						rig = createCatRig(bp.catBreed or "TABBY", nil),
+						rig = createCatRig(bp.catBreed or "TABBY", nil, isGolden),
 						nodeId = n.id,
 						floor = 1,
 						baseCF = cf,
@@ -268,7 +277,7 @@ local function rebuildCatsForSnapshot(snap: any)
 							-- Sit neatly in front of desk facing monitor!
 							local cf = origin * CFrame.new(pos.x + rx, pos.y + 1.25, pos.z + rz + 2.2) * CFrame.Angles(0, math.pi, 0)
 							table.insert(workCats, {
-								rig = createCatRig(bp.catBreed or "TABBY", nil),
+								rig = createCatRig(bp.catBreed or "TABBY", nil, isGolden),
 								nodeId = n.id,
 								floor = n.floor,
 								baseCF = cf,
@@ -304,7 +313,7 @@ local function rebuildCatsForSnapshot(snap: any)
 				local crateCol = if resDef then Catalog.hexToColor3(resDef.colorHex) else Color3.fromRGB(234, 88, 12)
 				local breed = courierBreeds[((i - 1) % #courierBreeds) + 1]
 				table.insert(couriers, {
-					rig = createCatRig(breed, crateCol),
+					rig = createCatRig(breed, crateCol, isGolden),
 					edgeId = edge.id,
 					aFloor = math.max(1, fromN.floor),
 					bFloor = math.max(1, toN.floor),
@@ -313,7 +322,7 @@ local function rebuildCatsForSnapshot(snap: any)
 					progress = (i * 0.23) % 1,
 					dir = 1,
 					carrying = true,
-					speed = 24 + (i % 5) * 2.5,
+					speed = (24 + (i % 5) * 2.5) * (if isTurbo then 1.8 else 1.0),
 				})
 			end
 		end
@@ -322,7 +331,7 @@ local function rebuildCatsForSnapshot(snap: any)
 	local floorsUnlocked = snap.floorsUnlocked or 1
 	local function addSocial(breed: string, floor: number, lx: number, ly: number, lz: number, yawRad: number, mode: string, phase: number)
 		table.insert(socialCats, {
-			rig = createCatRig(breed, nil),
+			rig = createCatRig(breed, nil, isGolden),
 			floor = floor,
 			baseCF = origin * CFrame.new(lx, ly, lz) * CFrame.Angles(0, yawRad, 0),
 			phase = phase,

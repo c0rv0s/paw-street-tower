@@ -70,8 +70,10 @@ function Market.step(
 	market: { [string]: any },
 	activeShock: any?,
 	dtSec: number,
-	recordHistory: boolean
+	recordHistory: boolean,
+	bullMarketMult: number?
 )
+	local globalMult = if bullMarketMult and bullMarketMult > 1 then bullMarketMult else 1.0
 	for _, resId in ipairs(Catalog.RESOURCE_LIST) do
 		local def = Catalog.RESOURCES[resId]
 		local m = market[resId]
@@ -80,14 +82,15 @@ function Market.step(
 			if activeShock and activeShock.resource == resId then
 				shockTarget = def.basePrice * activeShock.priceMultiplier
 			end
+			shockTarget = shockTarget * globalMult
 
 			local targetPrice = shockTarget + m.demandPressure
-			local reversionRate = 0.22
+			local reversionRate = if globalMult > 1 then 0.55 else 0.22
 			local drift = (targetPrice - m.price) * reversionRate * dtSec
 			local noise = (math.random() - 0.5) * 2 * def.volatility * math.sqrt(dtSec)
 
 			local prevPrice = m.price
-			local nextPrice = math.clamp(m.price + drift + noise, def.minPrice, def.maxPrice)
+			local nextPrice = math.clamp(m.price + drift + noise, def.minPrice, def.maxPrice * globalMult)
 			m.price = round2(nextPrice)
 			m.trend = round2(m.price - prevPrice)
 

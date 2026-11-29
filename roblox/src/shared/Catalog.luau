@@ -6,8 +6,14 @@ local Catalog = {}
 Catalog.MAX_FLOORS = 20
 Catalog.ROOMS_PER_FLOOR = 6
 Catalog.YARD_LOTS_PER_WING = 6
-Catalog.MAX_YARD_EXPANSIONS = 2 -- Up to 12 outdoor lots (LOT 01..LOT 12)
+Catalog.MAX_YARD_EXPANSIONS = 3 -- Up to 18 outdoor lots (Main + West Annex + North Yard)!
 Catalog.YARD_EXPANSION_COST = 1100
+Catalog.YARD_EXPANSION_COSTS = { 1100, 4500 }
+
+function Catalog.getNextYardExpansionCost(curExpansions: number?): number
+	local idx = math.clamp(curExpansions or 1, 1, #Catalog.YARD_EXPANSION_COSTS)
+	return Catalog.YARD_EXPANSION_COSTS[idx] or 4500
+end
 
 Catalog.FLOOR_COSTS = {
 	1400, -- Floor 2

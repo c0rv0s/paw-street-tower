@@ -543,11 +543,8 @@ export function createCityEnvironment(): CityEnvironmentResult {
     [14.2, -14.2, 1.1, true],
     [8.2, -16.8, 0.95, false],
     [-8.8, -14.6, 0.92, true],
-    // Quiet greenbelt trees behind West Yard Annex (-37..-24, -24..-14)
-    [-27.5, -18.5, 1.15, false],
-    [-34.0, -15.5, 1.05, true],
-    [-33.5, -23.5, 1.1, false],
-    [-26.5, -24.2, 0.95, true],
+    // Note: North-West meadow trees (-36..-25, -26..-11) render dynamically in IsoOffice3D
+    // so they clear cleanly when the player unlocks Yard Expansion 3 (North Yard LOT 13-18)!
   ];
   for (const [tx, tz, sc, isBlossom] of parkTrees) {
     const tr = isBlossom ? createBlossomTree(sc) : createPuffyTree(sc);
@@ -563,7 +560,6 @@ export function createCityEnvironment(): CityEnvironmentResult {
     [8.2, -20.5, 0.9],
     [-16.4, -14.8, 0.85],
     [-16.4, -22.4, 0.85],
-    [-30.5, -19.5, 1.0],
   ] as [number, number, number][]) {
     const sh = createShrub(sc, true);
     sh.position.set(sx, 0.02, sz);

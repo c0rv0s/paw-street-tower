@@ -69,8 +69,14 @@ export function getNextAvailableTech(state: SimState): TechStageDef | null {
 export const MAX_FLOORS = 20;
 export const ROOMS_PER_FLOOR = 6;
 export const YARD_LOTS_PER_WING = 6;
-export const MAX_YARD_EXPANSIONS = 2; // Up to 12 outdoor lots!
+export const MAX_YARD_EXPANSIONS = 3; // Up to 18 outdoor lots (Main + West Annex + North Yard)!
 export const YARD_EXPANSION_COST = 1100;
+export const YARD_EXPANSION_COSTS = [1100, 4500];
+
+export function getNextYardExpansionCost(yardExpansions = 1): number {
+  const idx = Math.max(0, Math.min(YARD_EXPANSION_COSTS.length - 1, yardExpansions - 1));
+  return YARD_EXPANSION_COSTS[idx] ?? 4500;
+}
 
 export interface BuildingSlotMeta {
   slotId: string;
@@ -776,7 +782,7 @@ export function migrateSimState(raw: unknown): SimState | null {
         if (!usedSlots.has(sid)) {
           usedSlots.add(sid);
           unlockedSlots.add(sid);
-          if (i > YARD_LOTS_PER_WING) yardExpansions = 2;
+          yardExpansions = Math.max(yardExpansions, Math.ceil(i / YARD_LOTS_PER_WING));
           return { slotId: sid, floor: 0 };
         }
       }
@@ -811,8 +817,11 @@ export function migrateSimState(raw: unknown): SimState | null {
         unlockedSlots.add(slotId);
         floor = validMeta.floor;
         if (validMeta.floor > floorsUnlocked) floorsUnlocked = validMeta.floor;
-        if (validMeta.zone === 'OUTDOOR' && validMeta.index >= YARD_LOTS_PER_WING) {
-          yardExpansions = 2;
+        if (validMeta.zone === 'OUTDOOR') {
+          yardExpansions = Math.max(
+            yardExpansions,
+            Math.floor(validMeta.index / YARD_LOTS_PER_WING) + 1
+          );
         }
       }
       let storedResource = n.storedResource ?? null;
@@ -1800,26 +1809,34 @@ export function unlockBuildingSlot(state: SimState, slotId: string): SimState {
 }
 
 export function buyYardExpansion(state: SimState): SimState {
-  if (state.yardExpansions >= MAX_YARD_EXPANSIONS) return state;
-  if (state.cash < YARD_EXPANSION_COST) {
+  const cur = state.yardExpansions ?? 1;
+  if (cur >= MAX_YARD_EXPANSIONS) return state;
+  const cost = getNextYardExpansionCost(cur);
+  if (state.cash < cost) {
     simAudio.warn();
     return state;
   }
   simAudio.contractDone();
+  const nextExp = cur + 1;
+  const newSlots = nextExp === 2 ? ['Y7', 'Y8'] : ['Y13', 'Y14'];
+  const logMsg =
+    nextExp === 2
+      ? 'WEST YARD EXPANDED! Lots 07–12 added (Lots 07 & 08 paved and ready)!'
+      : 'NORTH YARD EXPANDED! Lots 13–18 added (Lots 13 & 14 paved and ready)!';
   return evaluateTutorialProgress({
     ...state,
-    cash: state.cash - YARD_EXPANSION_COST,
-    yardExpansions: 2,
-    unlockedSlots: Array.from(new Set([...state.unlockedSlots, 'Y7', 'Y8'])),
+    cash: state.cash - cost,
+    yardExpansions: nextExp,
+    unlockedSlots: Array.from(new Set([...state.unlockedSlots, ...newSlots])),
     stats: {
       ...state.stats,
-      totalExpenses: state.stats.totalExpenses + YARD_EXPANSION_COST,
+      totalExpenses: state.stats.totalExpenses + cost,
     },
     logs: [
       {
         id: state.nextId,
         timeSec: Math.floor(state.simTimeSec),
-        text: 'WEST YARD EXPANDED! Lots 07–12 added (Lots 07 & 08 paved and ready)!',
+        text: logMsg,
         tone: 'good' as const,
       },
       ...state.logs,

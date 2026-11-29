@@ -46,6 +46,24 @@ export function getSlotWorldPos(slotId: string): SlotWorldPos {
   }
 
   if (meta.zone === 'OUTDOOR') {
+    // Wing 3 (North Yard, LOT 13-18): greenbelt meadow directly North of West Annex!
+    if (meta.index >= 12) {
+      const sub = meta.index - 12; // 0..5
+      const col = Math.floor(sub / 3); // 0, 1
+      const row = sub % 3; // 0, 1, 2
+      const x = -27.4 - col * 5.25; // -27.4, -32.65 (aligned cleanly with West Annex!)
+      const z = -12.8 - row * 5.2; // -12.8, -18.0, -23.2 (clear of North Blvd curb -26.9!)
+      return {
+        x,
+        y: 0,
+        z,
+        doorX: x + 2.3,
+        doorZ: z,
+        isNorthRow: false,
+        isOutdoor: true,
+      };
+    }
+
     // Wing 1: cols 0 & 1 (LOT 01-06); Wing 2 (West Annex): cols 2 & 3 (LOT 07-12)
     const col = Math.floor(meta.index / 3); // 0, 1, 2, 3
     const row = meta.index % 3; // 0, 1, 2
@@ -97,6 +115,29 @@ export function buildCourierWaypoints(
   const bFloor = b.isOutdoor ? 1 : Math.round(b.y / FLOOR_HEIGHT) + 1;
 
   const yardLaneX = -13.0;
+  const northAisleX = -24.25; // Paved lane between Wing 1 & West Annex -> connects North Yard (LOT 13-18) cleanly!
+
+  const pushOutdoorExit = (pts: { x: number; y: number; z: number }[], p: SlotWorldPos) => {
+    if (p.z < -10) {
+      pts.push({ x: northAisleX, y: 0, z: p.doorZ });
+      pts.push({ x: northAisleX, y: 0, z: HALLWAY_Z });
+      pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
+    } else {
+      pts.push({ x: yardLaneX, y: 0, z: p.doorZ });
+      pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
+    }
+  };
+
+  const pushOutdoorEntry = (pts: { x: number; y: number; z: number }[], p: SlotWorldPos) => {
+    if (p.z < -10) {
+      pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
+      pts.push({ x: northAisleX, y: 0, z: HALLWAY_Z });
+      pts.push({ x: northAisleX, y: 0, z: p.doorZ });
+    } else {
+      pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
+      pts.push({ x: yardLaneX, y: 0, z: p.doorZ });
+    }
+  };
 
   if (aFloor === bFloor) {
     if (visibleFloor !== 'ALL' && visibleFloor !== aFloor) return [];
@@ -106,17 +147,20 @@ export function buildCourierWaypoints(
       { x: a.doorX, y: floorY, z: a.doorZ },
     ];
     if (a.isOutdoor && !b.isOutdoor) {
-      pts.push({ x: yardLaneX, y: 0, z: a.doorZ });
-      pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
+      pushOutdoorExit(pts, a);
       pts.push({ x: LOBBY_DOOR_X, y: 0, z: HALLWAY_Z });
     } else if (!a.isOutdoor && b.isOutdoor) {
       pts.push({ x: a.doorX, y: floorY, z: HALLWAY_Z });
       pts.push({ x: LOBBY_DOOR_X, y: 0, z: HALLWAY_Z });
-      pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
-      pts.push({ x: yardLaneX, y: 0, z: b.doorZ });
+      pushOutdoorEntry(pts, b);
     } else if (a.isOutdoor && b.isOutdoor) {
-      pts.push({ x: yardLaneX, y: 0, z: a.doorZ });
-      pts.push({ x: yardLaneX, y: 0, z: b.doorZ });
+      if (a.z < -10 && b.z < -10) {
+        pts.push({ x: northAisleX, y: 0, z: a.doorZ });
+        pts.push({ x: northAisleX, y: 0, z: b.doorZ });
+      } else {
+        pushOutdoorExit(pts, a);
+        pushOutdoorEntry(pts, b);
+      }
     } else {
       pts.push({ x: a.doorX, y: floorY, z: HALLWAY_Z });
       pts.push({ x: b.doorX, y: floorY, z: HALLWAY_Z });
@@ -140,8 +184,7 @@ export function buildCourierWaypoints(
       { x: a.doorX, y: yA, z: a.doorZ },
     ];
     if (a.isOutdoor) {
-      pts.push({ x: yardLaneX, y: 0, z: a.doorZ });
-      pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
+      pushOutdoorExit(pts, a);
     }
     pts.push({ x: a.doorX, y: yA, z: HALLWAY_Z });
     pts.push({ x: ELEVATOR_X - 0.7, y: yA, z: HALLWAY_Z });
@@ -149,8 +192,7 @@ export function buildCourierWaypoints(
     pts.push({ x: ELEVATOR_X, y: yB, z: elevZ });
     pts.push({ x: ELEVATOR_X - 0.7, y: yB, z: HALLWAY_Z });
     if (b.isOutdoor) {
-      pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
-      pts.push({ x: yardLaneX, y: 0, z: b.doorZ });
+      pushOutdoorEntry(pts, b);
     } else {
       pts.push({ x: b.doorX, y: yB, z: HALLWAY_Z });
     }
@@ -165,8 +207,7 @@ export function buildCourierWaypoints(
       { x: a.doorX, y: yA, z: a.doorZ },
     ];
     if (a.isOutdoor) {
-      pts.push({ x: yardLaneX, y: 0, z: a.doorZ });
-      pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
+      pushOutdoorExit(pts, a);
     } else {
       pts.push({ x: a.doorX, y: yA, z: HALLWAY_Z });
     }
@@ -181,8 +222,7 @@ export function buildCourierWaypoints(
       { x: ELEVATOR_X - 0.7, y: yB, z: HALLWAY_Z },
     ];
     if (b.isOutdoor) {
-      pts.push({ x: yardLaneX, y: 0, z: HALLWAY_Z });
-      pts.push({ x: yardLaneX, y: 0, z: b.doorZ });
+      pushOutdoorEntry(pts, b);
     } else {
       pts.push({ x: b.doorX, y: yB, z: HALLWAY_Z });
     }

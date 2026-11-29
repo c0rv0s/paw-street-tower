@@ -536,18 +536,18 @@ function WorldBuilder.buildWorld(): Folder
 
 	local roadCol = Color3.fromRGB(166, 176, 190)
 	local dashCol = Color3.fromRGB(255, 252, 242)
-	local ewRoads = { -356, -216, -92, 92, 216, 356 }
-	local nsRoads = { -536, -402, -268, 268, 402, 536 }
+	local ewRoads = { -416, -276, -92, 92, 276, 416 }
+	local nsRoads = { -596, -462, -268, 268, 462, 596 }
 
 	for _, rz in ipairs(ewRoads) do
 		makePart({
 			name = "AvenueEW",
-			size = Vector3.new(1360, 0.35, 20),
+			size = Vector3.new(1480, 0.35, 20),
 			cframe = CFrame.new(0, 0.06, rz),
 			color = roadCol,
 			parent = roads,
 		})
-		for dx = -620, 620, 20 do
+		for dx = -680, 680, 20 do
 			local nearCross = false
 			for _, rx in ipairs(nsRoads) do
 				if math.abs(dx - rx) < 14 then
@@ -571,12 +571,12 @@ function WorldBuilder.buildWorld(): Folder
 	for _, rx in ipairs(nsRoads) do
 		makePart({
 			name = "AvenueNS",
-			size = Vector3.new(20, 0.35, 1160),
+			size = Vector3.new(20, 0.35, 1280),
 			cframe = CFrame.new(rx, 0.06, 0),
 			color = roadCol,
 			parent = roads,
 		})
-		for dz = -520, 520, 20 do
+		for dz = -580, 580, 20 do
 			local nearCross = false
 			for _, rz in ipairs(ewRoads) do
 				if math.abs(dz - rz) < 14 then
@@ -598,10 +598,10 @@ function WorldBuilder.buildWorld(): Folder
 	end
 
 	-- Central North & South Connector Boulevards splitting Plots 1/2 and Plots 3/4 cleanly!
-	for _, cz in ipairs({ -300, 300 }) do
+	for _, cz in ipairs({ -346, 346 }) do
 		makePart({
 			name = "CenterConnector",
-			size = Vector3.new(20, 0.35, 420),
+			size = Vector3.new(20, 0.35, 488),
 			cframe = CFrame.new(0, 0.06, cz),
 			color = roadCol,
 			parent = roads,
@@ -729,18 +729,18 @@ function WorldBuilder.buildWorld(): Folder
 		Color3.fromRGB(251, 191, 36),
 	}
 
-	-- Sidewalk pads beneath every downtown city block!
+	-- Sidewalk pads beneath every downtown city block (generous room for North Yard Expansion 3 on all 6 plots!)
 	local sidewalkBlocks = {
-		-- North Downtown Ring (z ∈ [-346, -226])
-		{ -526, -412, -346, -226 }, { -392, -278, -346, -226 }, { -258, -10, -346, -226 }, { 10, 258, -346, -226 }, { 278, 392, -346, -226 }, { 412, 526, -346, -226 },
-		-- South Downtown Ring (z ∈ [226, 346])
-		{ -526, -412, 226, 346 }, { -392, -278, 226, 346 }, { -258, -10, 226, 346 }, { 10, 258, 226, 346 }, { 278, 392, 226, 346 }, { 412, 526, 226, 346 },
+		-- North Downtown Ring (z ∈ [-406, -286])
+		{ -586, -472, -406, -286 }, { -452, -278, -406, -286 }, { -258, -10, -406, -286 }, { 10, 258, -406, -286 }, { 278, 452, -406, -286 }, { 472, 586, -406, -286 },
+		-- South Downtown Ring (z ∈ [286, 406])
+		{ -586, -472, 286, 406 }, { -452, -278, 286, 406 }, { -258, -10, 286, 406 }, { 10, 258, 286, 406 }, { 278, 452, 286, 406 }, { 472, 586, 286, 406 },
 		-- West Mid-Blocks (flanking Plot 5) & Far-West Blocks
-		{ -392, -278, -206, -124 }, { -392, -278, 124, 206 },
-		{ -526, -412, -206, -102 }, { -526, -412, -82, 82 }, { -526, -412, 102, 206 },
+		{ -452, -278, -266, -156 }, { -452, -278, 156, 266 },
+		{ -586, -472, -266, -102 }, { -586, -472, -82, 82 }, { -586, -472, 102, 266 },
 		-- East Mid-Blocks (flanking Plot 6) & Far-East Blocks
-		{ 278, 392, -206, -124 }, { 278, 392, 124, 206 },
-		{ 412, 526, -206, -102 }, { 412, 526, -82, 82 }, { 412, 526, 102, 206 },
+		{ 278, 452, -266, -156 }, { 278, 452, 156, 266 },
+		{ 472, 586, -266, -102 }, { 472, 586, -82, 82 }, { 472, 586, 102, 266 },
 	}
 	for _, sb in ipairs(sidewalkBlocks) do
 		addBlockSidewalk(city, sb[1], sb[2], sb[3], sb[4])
@@ -773,34 +773,34 @@ function WorldBuilder.buildWorld(): Folder
 	end
 
 	-- Inner North & South Downtown Blocks (right across the boulevards from every player's tower!)
-	placeBlockCluster(-252, -16, -338, -234, 4, 2, 26, 76)
-	placeBlockCluster(16, 252, -338, -234, 4, 2, 28, 82)
-	placeBlockCluster(-252, -16, 234, 338, 4, 2, 22, 62)
-	placeBlockCluster(16, 252, 234, 338, 4, 2, 24, 68)
+	placeBlockCluster(-252, -16, -398, -294, 4, 2, 26, 76)
+	placeBlockCluster(16, 252, -398, -294, 4, 2, 28, 82)
+	placeBlockCluster(-252, -16, 294, 398, 4, 2, 22, 62)
+	placeBlockCluster(16, 252, 294, 398, 4, 2, 24, 68)
 
 	-- Corner Downtown Blocks (NW, NE, SW, SE around Plots 1–6!)
-	placeBlockCluster(-386, -284, -338, -234, 2, 2, 32, 86)
-	placeBlockCluster(284, 386, -338, -234, 2, 2, 34, 92)
-	placeBlockCluster(-386, -284, 234, 338, 2, 2, 26, 68)
-	placeBlockCluster(284, 386, 234, 338, 2, 2, 28, 72)
+	placeBlockCluster(-446, -284, -398, -294, 3, 2, 32, 86)
+	placeBlockCluster(284, 446, -398, -294, 3, 2, 34, 92)
+	placeBlockCluster(-446, -284, 294, 398, 3, 2, 26, 68)
+	placeBlockCluster(284, 446, 294, 398, 3, 2, 28, 72)
 
 	-- Mid-Corner Shop Blocks right next to Plots 1, 2, 3, 4, 5, 6!
-	placeBlockCluster(-386, -284, -200, -130, 2, 1, 22, 46)
-	placeBlockCluster(-386, -284, 130, 200, 2, 1, 22, 46)
-	placeBlockCluster(284, 386, -200, -130, 2, 1, 24, 48)
-	placeBlockCluster(284, 386, 130, 200, 2, 1, 24, 48)
+	placeBlockCluster(-446, -284, -258, -164, 3, 1, 22, 46)
+	placeBlockCluster(-446, -284, 164, 258, 3, 1, 22, 46)
+	placeBlockCluster(284, 446, -258, -164, 3, 1, 24, 48)
+	placeBlockCluster(284, 446, 164, 258, 3, 1, 24, 48)
 
 	-- Far-West & Far-East Boulevard Skylines
-	placeBlockCluster(-520, -418, -200, -108, 2, 1, 34, 78)
-	placeBlockCluster(-520, -418, -76, 76, 2, 3, 30, 88)
-	placeBlockCluster(-520, -418, 108, 200, 2, 1, 28, 70)
-	placeBlockCluster(418, 520, -200, -108, 2, 1, 34, 82)
-	placeBlockCluster(418, 520, -76, 76, 2, 3, 30, 92)
-	placeBlockCluster(418, 520, 108, 200, 2, 1, 28, 72)
+	placeBlockCluster(-580, -478, -258, -108, 2, 2, 34, 78)
+	placeBlockCluster(-580, -478, -76, 76, 2, 3, 30, 88)
+	placeBlockCluster(-580, -478, 108, 258, 2, 2, 28, 70)
+	placeBlockCluster(478, 580, -258, -108, 2, 2, 34, 82)
+	placeBlockCluster(478, 580, -76, 76, 2, 3, 30, 92)
+	placeBlockCluster(478, 580, 108, 258, 2, 2, 28, 72)
 
-	-- Outer Skyline Backdrop Rings (North z ≈ -425, South z ≈ +425) for breathtaking skyscraper horizons!
-	placeBlockCluster(-460, 460, -470, -378, 10, 1, 46, 120)
-	placeBlockCluster(-460, 460, 378, 465, 10, 1, 36, 95)
+	-- Outer Skyline Backdrop Rings (North z ≈ -485, South z ≈ +485) for breathtaking skyscraper horizons!
+	placeBlockCluster(-520, 520, -530, -436, 11, 1, 48, 125)
+	placeBlockCluster(-520, 520, 436, 525, 11, 1, 38, 98)
 
 	-- Cute parked pastel cars along downtown curbs!
 	local parkedList = {
@@ -849,10 +849,9 @@ function WorldBuilder.buildWorld(): Folder
 			color = Color3.fromRGB(255, 234, 204),
 			parent = pf,
 		})
-		-- Framing decorative corner trees & flower planters around each skyscraper plot!
+		-- Framing decorative corner trees around each skyscraper plot (keeping North Yard corridor clear!)
 		for _, off in ipairs({
-			Vector3.new(-140, 0.35, -40),
-			Vector3.new(-140, 0.35, 40),
+			Vector3.new(-144, 0.35, 40),
 			Vector3.new(78, 0.35, -40),
 			Vector3.new(78, 0.35, 40),
 		}) do

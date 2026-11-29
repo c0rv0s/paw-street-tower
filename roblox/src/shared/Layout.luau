@@ -60,6 +60,25 @@ function Layout.getSlotLocalPos(slotId: string): any
 	end
 
 	if meta.zone == "OUTDOOR" then
+		-- Wing 3 (North Yard, LOT 13..18): directly North of West Annex!
+		if meta.index >= 12 then
+			local sub = meta.index - 12 -- 0..5
+			local col = math.floor(sub / 3) -- 0, 1
+			local row = sub % 3 -- 0, 1, 2
+			local x = -108 - col * 21
+			local z = -48 - row * 21
+			return {
+				x = x,
+				y = 0,
+				z = z,
+				doorX = x + 9.5,
+				doorZ = z,
+				isNorthRow = false,
+				isOutdoor = true,
+				floor = 0,
+			}
+		end
+
 		-- Wing 1: cols 0 & 1 (LOT 01..06); Wing 2 West Annex: cols 2 & 3 (LOT 07..12)
 		local col = math.floor(meta.index / 3)
 		local row = meta.index % 3
@@ -108,23 +127,48 @@ function Layout.buildCourierWaypoints(fromSlotId: string, toSlotId: string): { {
 		table.insert(pts, { x = x, y = y, z = z })
 	end
 
+	local NORTH_AISLE_X = -95
+	local function pushOutdoorExit(p: any)
+		if p.z < -36 then
+			push(NORTH_AISLE_X, 0, p.doorZ)
+			push(NORTH_AISLE_X, 0, Layout.HALLWAY_Z)
+			push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
+		else
+			push(Layout.YARD_LANE_X, 0, p.doorZ)
+			push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
+		end
+	end
+	local function pushOutdoorEntry(p: any)
+		if p.z < -36 then
+			push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
+			push(NORTH_AISLE_X, 0, Layout.HALLWAY_Z)
+			push(NORTH_AISLE_X, 0, p.doorZ)
+		else
+			push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
+			push(Layout.YARD_LANE_X, 0, p.doorZ)
+		end
+	end
+
 	if aFloor == bFloor then
 		local fy = (aFloor - 1) * Layout.FLOOR_HEIGHT
 		push(a.x, fy, a.z)
 		push(a.doorX, fy, a.doorZ)
 		if a.isOutdoor and not b.isOutdoor then
-			push(Layout.YARD_LANE_X, 0, a.doorZ)
-			push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
+			pushOutdoorExit(a)
 			push(Layout.LOBBY_DOOR_X, 0, Layout.HALLWAY_Z)
 			push(b.doorX, 0, Layout.HALLWAY_Z)
 		elseif not a.isOutdoor and b.isOutdoor then
 			push(a.doorX, fy, Layout.HALLWAY_Z)
 			push(Layout.LOBBY_DOOR_X, 0, Layout.HALLWAY_Z)
-			push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
-			push(Layout.YARD_LANE_X, 0, b.doorZ)
+			pushOutdoorEntry(b)
 		elseif a.isOutdoor and b.isOutdoor then
-			push(Layout.YARD_LANE_X, 0, a.doorZ)
-			push(Layout.YARD_LANE_X, 0, b.doorZ)
+			if a.z < -36 and b.z < -36 then
+				push(NORTH_AISLE_X, 0, a.doorZ)
+				push(NORTH_AISLE_X, 0, b.doorZ)
+			else
+				pushOutdoorExit(a)
+				pushOutdoorEntry(b)
+			end
 		else
 			push(a.doorX, fy, Layout.HALLWAY_Z)
 			push(b.doorX, fy, Layout.HALLWAY_Z)
@@ -144,8 +188,7 @@ function Layout.buildCourierWaypoints(fromSlotId: string, toSlotId: string): { {
 	push(a.x, yA, a.z)
 	push(a.doorX, yA, a.doorZ)
 	if a.isOutdoor then
-		push(Layout.YARD_LANE_X, 0, a.doorZ)
-		push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
+		pushOutdoorExit(a)
 	end
 	push(a.doorX, yA, Layout.HALLWAY_Z)
 	push(Layout.ELEVATOR_X - 4, yA, Layout.HALLWAY_Z)
@@ -153,8 +196,7 @@ function Layout.buildCourierWaypoints(fromSlotId: string, toSlotId: string): { {
 	push(Layout.ELEVATOR_X, yB, elevZ)
 	push(Layout.ELEVATOR_X - 4, yB, Layout.HALLWAY_Z)
 	if b.isOutdoor then
-		push(Layout.YARD_LANE_X, 0, Layout.HALLWAY_Z)
-		push(Layout.YARD_LANE_X, 0, b.doorZ)
+		pushOutdoorEntry(b)
 	else
 		push(b.doorX, yB, Layout.HALLWAY_Z)
 	end

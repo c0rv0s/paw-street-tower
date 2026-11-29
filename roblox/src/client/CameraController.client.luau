@@ -208,9 +208,9 @@ UserInputService.InputChanged:Connect(function(input: InputObject, gameProcessed
 			local fwd = Vector3.new(-math.sin(isoYaw), 0, -math.cos(isoYaw))
 			isoDesiredTarget = isoDesiredTarget - right * (input.Delta.X * scale) + fwd * (input.Delta.Y * scale)
 			isoDesiredTarget = Vector3.new(
-				math.clamp(isoDesiredTarget.X, -165, 115),
+				math.clamp(isoDesiredTarget.X, -170, 115),
 				isoDesiredTarget.Y,
-				math.clamp(isoDesiredTarget.Z, -95, 95)
+				math.clamp(isoDesiredTarget.Z, -130, 95)
 			)
 		end
 	end
@@ -248,9 +248,9 @@ RunService.RenderStepped:Connect(function(dt: number)
 		isoDesiredYaw += 1.2 * dt
 	end
 	isoDesiredTarget = Vector3.new(
-		math.clamp(isoDesiredTarget.X, -165, 115),
+		math.clamp(isoDesiredTarget.X, -170, 115),
 		isoDesiredTarget.Y,
-		math.clamp(isoDesiredTarget.Z, -95, 95)
+		math.clamp(isoDesiredTarget.Z, -130, 95)
 	)
 
 	local alpha = math.min(1, dt * 10)

@@ -537,12 +537,11 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       campusBuild.add(dash);
     }
 
-    // Campus edge trees framing the office & yard (all clear of expanded Amenity Wing, West Annex & roads!)
+    // Campus edge trees framing the office & yard (all clear of expanded Amenity Wing, West Annex & North Yard!)
     const treeCoords: [number, number, number][] = [
       [-38.2, -7.8, 1.05],
       [-38.4, 1.5, 0.95],
       [-38.0, 8.2, 1.0],
-      [-28.5, -11.4, 1.0],
       [14.6, -11.4, 1.0],
     ];
     for (const [tx, tz, sc] of treeCoords) {
@@ -1479,7 +1478,7 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
       ctx.elevatorCars.push(elevCar);
     });
 
-    // --- BUILD OUTDOOR INDUSTRIAL YARD PADS (LOT 01-06 + optional West Annex LOT 07-12) ---
+    // --- BUILD OUTDOOR INDUSTRIAL YARD PADS (LOT 01-06 + West Annex LOT 07-12 + North Yard LOT 13-18!) ---
     if (viewedFloor === 1 || viewedFloor === 'ALL') {
       const yardExp = st.yardExpansions ?? 1;
       if (yardExp >= 2) {
@@ -1490,6 +1489,32 @@ export const IsoOffice3D: React.FC<IsoOffice3DProps> = ({
         const connector = inkedBox(1.8, 0.15, 16.2, 0xe2ddd4, false, false);
         connector.position.set(-24.25, -0.025, 0.0);
         staticBuild.add(annexSidewalk, annexSlab, connector);
+      }
+      if (yardExp >= 3) {
+        // Wing 3: North Yard paved right into the North-West meadow (LOT 13-18)!
+        const northSidewalk = inkedBox(13.6, 0.13, 16.4, 0xffe8cb, false, true);
+        northSidewalk.position.set(-31.2, -0.065, -18.4);
+        const northSlab = inkedBox(11.6, 0.16, 15.8, 0xebe8e1, false, true);
+        northSlab.position.set(-30.05, -0.02, -18.0);
+        const northConnector = inkedBox(11.6, 0.15, 2.2, 0xe2ddd4, false, false);
+        northConnector.position.set(-30.05, -0.025, -9.4);
+        const northLane = inkedBox(1.8, 0.15, 16.8, 0xe2ddd4, false, false);
+        northLane.position.set(-24.25, -0.025, -17.5);
+        staticBuild.add(northSidewalk, northSlab, northConnector, northLane);
+      } else {
+        // Lush greenbelt trees standing in the future North Yard meadow until player buys Expansion 3!
+        const meadowTrees: [number, number, number][] = [
+          [-28.5, -11.4, 1.0],
+          [-27.5, -18.5, 1.15],
+          [-34.0, -15.5, 1.05],
+          [-33.5, -23.5, 1.1],
+          [-26.5, -24.2, 0.95],
+        ];
+        for (const [tx, tz, sc] of meadowTrees) {
+          const mt = createPuffyTree(sc);
+          mt.position.set(tx, 0, tz);
+          staticBuild.add(mt);
+        }
       }
 
       for (const slot of getYardSlots(yardExp)) {

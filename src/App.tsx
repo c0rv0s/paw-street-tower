@@ -13,6 +13,7 @@ import {
   dismissTutorial,
   getNextAvailableTech,
   getNextFloorCost,
+  getNextYardExpansionCost,
   getVisibleCatCount,
   hasTech,
   hasUpgrade,
@@ -33,7 +34,6 @@ import {
   updateNodeRules,
   upgradeEdge,
   upgradeNode,
-  YARD_EXPANSION_COST,
 } from './engine/sim';
 import {
   autosaveSession,
@@ -610,24 +610,30 @@ export const App: React.FC = () => {
                 </button>
               )}
 
-              {canSeeYardExpansion && (
-                <button
-                  className={`btn-secondary floor-buy-btn ${
-                    guideHighlight === 'YARD_BUY' ? 'tutorial-pulse' : ''
-                  }`}
-                  disabled={state.cash < YARD_EXPANSION_COST}
-                  onClick={() => {
-                    if (state.cash < YARD_EXPANSION_COST) return;
-                    setState((s) => buyYardExpansion(s));
-                    setViewedFloor(1);
-                    setSelectedNodeId(null);
-                    setSelectedEdgeId(null);
-                    setSelectedSlotId('Y7');
-                  }}
-                >
-                  + EXPAND WEST YARD (+6 LOTS · ${YARD_EXPANSION_COST.toLocaleString()})
-                </button>
-              )}
+              {canSeeYardExpansion && (() => {
+                const curYard = state.yardExpansions ?? 1;
+                const yCost = getNextYardExpansionCost(curYard);
+                const nextYardLabel = curYard === 1 ? 'WEST YARD' : 'NORTH YARD';
+                const firstNewLot = curYard === 1 ? 'Y7' : 'Y13';
+                return (
+                  <button
+                    className={`btn-secondary floor-buy-btn ${
+                      guideHighlight === 'YARD_BUY' ? 'tutorial-pulse' : ''
+                    }`}
+                    disabled={state.cash < yCost}
+                    onClick={() => {
+                      if (state.cash < yCost) return;
+                      setState((s) => buyYardExpansion(s));
+                      setViewedFloor(1);
+                      setSelectedNodeId(null);
+                      setSelectedEdgeId(null);
+                      setSelectedSlotId(firstNewLot);
+                    }}
+                  >
+                    + EXPAND {nextYardLabel} (+6 LOTS · ${yCost.toLocaleString()})
+                  </button>
+                );
+              })()}
 
               {state.floorsUnlocked >= MAX_FLOORS && (
                 <button

@@ -21,6 +21,7 @@ end)
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Catalog = require(Shared:WaitForChild("Catalog"))
 local SimEngine = require(Shared:WaitForChild("SimEngine"))
+local MonetizationConfig = require(Shared:WaitForChild("MonetizationConfig"))
 local ClientState = require(script.Parent:WaitForChild("ClientState"))
 
 local localPlayer = Players.LocalPlayer
@@ -146,52 +147,57 @@ local aiLbl = makeStatChip(502, 92, "AI AUTOPILOT")
 local ordersLbl = makeStatChip(600, 74, "ORDERS")
 
 -- Top-right action buttons (fixed widths so nothing shifts!)
-local btnHolder = makeFrame(topBar, "Buttons", UDim2.new(0, 624, 1, 0), UDim2.new(1, -632, 0, 0), C_CREAM)
+local btnHolder = makeFrame(topBar, "Buttons", UDim2.new(0, 710, 1, 0), UDim2.new(1, -718, 0, 0), C_CREAM)
 btnHolder.BackgroundTransparency = 1
 local btnLayout = Instance.new("UIListLayout")
 btnLayout.FillDirection = Enum.FillDirection.Horizontal
 btnLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
 btnLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-btnLayout.Padding = UDim.new(0, 6)
+btnLayout.Padding = UDim.new(0, 5)
 btnLayout.Parent = btnHolder
 
-local activeModal: string? = nil -- "RESEARCH" | "CONTRACTS" | "ROUTES" | nil
+local activeModal: string? = nil -- "RESEARCH" | "CONTRACTS" | "ROUTES" | "SHOP" | nil
 local buildTab = 1 -- 1=SUPPLY, 2=CRAFT, 3=SELL, 4=AI
 local leftExpanded = true
 local refreshAll: () -> ()
 
-local quickStartBtn = makeButton(btnHolder, "⚡ QUICK START", UDim2.fromOffset(108, 30), UDim2.new(), C_AMBER, C_TEXT, function()
+local quickStartBtn = makeButton(btnHolder, "⚡ QUICK START", UDim2.fromOffset(102, 30), UDim2.new(), C_AMBER, C_TEXT, function()
 	ClientState.invoke("quickStart")
 end)
 
-local camModeBtn = makeButton(btnHolder, "🎥 ISO VIEW", UDim2.fromOffset(92, 30), UDim2.new(), C_SKY_BG, Color3.fromRGB(12, 74, 110), function()
+local shopBtn = makeButton(btnHolder, "🛒 SHOP", UDim2.fromOffset(88, 30), UDim2.new(), Color3.fromRGB(236, 72, 153), Color3.new(1, 1, 1), function()
+	activeModal = if activeModal == "SHOP" then nil else "SHOP"
+	refreshAll()
+end)
+
+local camModeBtn = makeButton(btnHolder, "🎥 ISO VIEW", UDim2.fromOffset(86, 30), UDim2.new(), C_SKY_BG, Color3.fromRGB(12, 74, 110), function()
 	ClientState.setCameraMode(if ClientState.cameraMode == "ISO" then "WALK" else "ISO")
 end)
 addStroke(camModeBtn, C_SKY, 1.5)
 
-local researchBtn = makeButton(btnHolder, "🔬 RESEARCH", UDim2.fromOffset(98, 30), UDim2.new(), C_GREEN, Color3.new(1, 1, 1), function()
+local researchBtn = makeButton(btnHolder, "🔬 RESEARCH", UDim2.fromOffset(96, 30), UDim2.new(), C_GREEN, Color3.new(1, 1, 1), function()
 	activeModal = if activeModal == "RESEARCH" then nil else "RESEARCH"
 	refreshAll()
 end)
 
-local routesBtn = makeButton(btnHolder, "🐾 ROUTES", UDim2.fromOffset(88, 30), UDim2.new(), C_CARD, C_TEXT, function()
+local routesBtn = makeButton(btnHolder, "🐾 ROUTES", UDim2.fromOffset(82, 30), UDim2.new(), C_CARD, C_TEXT, function()
 	activeModal = if activeModal == "ROUTES" then nil else "ROUTES"
 	refreshAll()
 end)
 addStroke(routesBtn, C_BORDER, 1.5)
 
-local contractsBtn = makeButton(btnHolder, "📋 ORDERS", UDim2.fromOffset(86, 30), UDim2.new(), C_CARD, C_TEXT, function()
+local contractsBtn = makeButton(btnHolder, "📋 ORDERS", UDim2.fromOffset(82, 30), UDim2.new(), C_CARD, C_TEXT, function()
 	activeModal = if activeModal == "CONTRACTS" then nil else "CONTRACTS"
 	refreshAll()
 end)
 addStroke(contractsBtn, C_BORDER, 1.5)
 
-local tagsBtn = makeButton(btnHolder, "🏷️ TAGS", UDim2.fromOffset(66, 30), UDim2.new(), C_CARD, C_TEXT, function()
+local tagsBtn = makeButton(btnHolder, "🏷️ TAGS", UDim2.fromOffset(62, 30), UDim2.new(), C_CARD, C_TEXT, function()
 	ClientState.setShowTags(not ClientState.showTags)
 end)
 addStroke(tagsBtn, C_BORDER, 1.5)
 
-local loanBtn = makeButton(btnHolder, "+$500", UDim2.fromOffset(58, 30), UDim2.new(), C_CARD, C_TEXT, function()
+local loanBtn = makeButton(btnHolder, "+$500", UDim2.fromOffset(54, 30), UDim2.new(), C_CARD, C_TEXT, function()
 	local snap = ClientState.snapshot
 	if snap and (snap.debt or 0) > 0 and snap.cash >= 100 then
 		ClientState.invoke("repayDebt")
@@ -408,9 +414,26 @@ local function refreshTopAndTicker()
 		routesBtn.BackgroundColor3 = C_CARD
 	end
 
-	-- Ticker bar
+	local dailyReady = snap.dailyStatus and snap.dailyStatus.canClaim == true
+	if dailyReady then
+		shopBtn.Text = "🎁 DAILY!"
+		shopBtn.BackgroundColor3 = Color3.fromRGB(236, 72, 153)
+	else
+		shopBtn.Text = "🛒 SHOP"
+		shopBtn.BackgroundColor3 = Color3.fromRGB(139, 92, 246)
+	end
+
+	-- Ticker bar (Server-Wide Bull Market takes celebratory top billing!)
 	local hasForecast = SimEngine.hasUpgrade(snap, "INSIDER_FORECAST") or snap.activeAiTier >= 2
-	if mkt and mkt.activeShock then
+	if mkt and mkt.bullMarket and (mkt.bullMarket.remainingSec or 0) > 0 then
+		tickerBar.BackgroundColor3 = Color3.fromRGB(209, 250, 229)
+		tickerLbl.TextColor3 = Color3.fromRGB(6, 95, 70)
+		tickerLbl.Text = string.format(
+			"🚀 SERVER BULL MARKET (+50%% ALL PRICES!) launched by %s · %ds left!",
+			mkt.bullMarket.buyerName or "CEO",
+			math.ceil(mkt.bullMarket.remainingSec)
+		)
+	elseif mkt and mkt.activeShock then
 		tickerBar.BackgroundColor3 = C_AMBER_BG
 		tickerLbl.TextColor3 = Color3.fromRGB(146, 64, 14)
 		tickerLbl.Text = string.format(
@@ -482,11 +505,14 @@ local function refreshLeftPanel()
 		addStroke(b, if canAfford then C_SKY else C_BORDER, 1)
 	end
 
-	if (snap.yardExpansions or 1) < Catalog.MAX_YARD_EXPANSIONS then
-		local canY = snap.cash >= Catalog.YARD_EXPANSION_COST
+	local curYard = snap.yardExpansions or 1
+	if curYard < Catalog.MAX_YARD_EXPANSIONS then
+		local yCost = Catalog.getNextYardExpansionCost(curYard)
+		local canY = snap.cash >= yCost
+		local yName = if curYard == 1 then "WEST YARD" else "NORTH YARD"
 		local yb = makeButton(
 			floorsScroll,
-			string.format("+ WEST YARD (+6 LOTS · %s)", Catalog.formatMoney(Catalog.YARD_EXPANSION_COST)),
+			string.format("+ %s (+6 LOTS · %s)", yName, Catalog.formatMoney(yCost)),
 			UDim2.new(1, -6, 0, 26),
 			UDim2.new(),
 			if canY then C_AMBER_BG else C_CARD,
@@ -967,6 +993,69 @@ local function refreshModal()
 				ClientState.invoke("upgradeEdge", e.id)
 			end)
 		end
+	elseif activeModal == "SHOP" then
+		modalTitle.Text = "🛒 PAW STREET VIP SHOP & DAILY REWARDS"
+
+		-- 1. 7-Day Daily Streak Card!
+		local ds = snap.dailyStatus or { canClaim = true, nextDay = 1, rewardCash = 400, cooldownSec = 0, streak = 0 }
+		local dailyCard = makeFrame(modalScroll, "DailyCard", UDim2.new(1, -10, 0, 108), UDim2.new(), Color3.fromRGB(253, 242, 248), 10)
+		addStroke(dailyCard, Color3.fromRGB(244, 114, 182), 1.5)
+		makeLabel(dailyCard, string.format("🎁 7-DAY DAILY LOGIN STREAK (Streak: %d/7)", ds.streak or 0), UDim2.new(0.65, 0, 0, 20), UDim2.fromOffset(10, 6), Enum.Font.GothamBlack, 12, Color3.fromRGB(131, 24, 67))
+		if ds.canClaim then
+			makeButton(dailyCard, "CLAIM " .. Catalog.formatMoney(ds.rewardCash), UDim2.fromOffset(136, 28), UDim2.new(1, -146, 0, 6), C_GREEN, Color3.new(1, 1, 1), function()
+				ClientState.invoke("claimDaily")
+			end)
+		else
+			local hrs = math.floor((ds.cooldownSec or 0) / 3600)
+			local mins = math.floor(((ds.cooldownSec or 0) % 3600) / 60)
+			makeLabel(dailyCard, string.format("Next in %dh %dm", hrs, mins), UDim2.fromOffset(136, 24), UDim2.new(1, -146, 0, 8), Enum.Font.GothamBold, 11, C_MUTED, Enum.TextXAlignment.Right)
+		end
+
+		-- 7 Day Escalating Chips
+		for i, dr in ipairs(MonetizationConfig.DAILY_REWARDS) do
+			local chipW = 68
+			local claimed = i <= (ds.streak or 0) and not (ds.canClaim and ds.nextDay == 1)
+			local isCurrent = ds.canClaim and i == ds.nextDay
+			local bg = if claimed
+				then Color3.fromRGB(209, 250, 229)
+				elseif isCurrent then Color3.fromRGB(254, 240, 138)
+				else Color3.new(1, 1, 1)
+			local chip = makeFrame(dailyCard, "Day_" .. tostring(i), UDim2.fromOffset(chipW, 56), UDim2.fromOffset(10 + (i - 1) * (chipW + 5), 42), bg, 8)
+			addStroke(chip, if isCurrent then C_AMBER elseif claimed then C_GREEN else C_BORDER, if isCurrent then 2 else 1)
+			makeLabel(chip, "DAY " .. tostring(dr.day), UDim2.new(1, 0, 0, 16), UDim2.fromOffset(0, 6), Enum.Font.GothamBold, 9, C_MUTED, Enum.TextXAlignment.Center)
+			makeLabel(chip, if claimed then "✓" else dr.label, UDim2.new(1, 0, 0, 24), UDim2.fromOffset(0, 24), Enum.Font.GothamBlack, 12, if claimed then C_GREEN_DARK else C_TEXT, Enum.TextXAlignment.Center)
+		end
+
+		-- 2. Permanent Gamepasses
+		makeLabel(modalScroll, "👑 PERMANENT GAMEPASSES", UDim2.new(1, -10, 0, 20), UDim2.new(), Enum.Font.GothamBlack, 11, C_MUTED)
+		for _, gp in ipairs(MonetizationConfig.GAMEPASSES) do
+			local owned = type(snap.ownedPasses) == "table" and snap.ownedPasses[gp.key] == true
+			local accent = Catalog.hexToColor3(gp.colorHex)
+			local row = makeFrame(modalScroll, "GP_" .. gp.key, UDim2.new(1, -10, 0, 62), UDim2.new(), if owned then Color3.fromRGB(236, 253, 245) else C_CARD, 9)
+			addStroke(row, if owned then C_GREEN else accent, 1.5)
+			makeLabel(row, gp.icon .. " " .. gp.name, UDim2.new(0.68, 0, 0, 20), UDim2.fromOffset(10, 6), Enum.Font.GothamBlack, 13, C_TEXT)
+			makeLabel(row, gp.description, UDim2.new(0.68, 0, 0, 28), UDim2.fromOffset(10, 27), Enum.Font.GothamMedium, 10, C_MUTED).TextWrapped = true
+			if owned then
+				makeLabel(row, "✓ OWNED", UDim2.fromOffset(116, 32), UDim2.new(1, -126, 0, 15), Enum.Font.GothamBlack, 12, C_GREEN_DARK, Enum.TextXAlignment.Right)
+			else
+				makeButton(row, string.format("R$ %d · BUY", gp.robux), UDim2.fromOffset(124, 34), UDim2.new(1, -134, 0, 14), accent, Color3.new(1, 1, 1), function()
+					ClientState.invoke("buyPass", gp.key)
+				end)
+			end
+		end
+
+		-- 3. Server Events & Cash Boosts (Developer Products)
+		makeLabel(modalScroll, "🚀 SERVER EVENTS & TREASURY BOOSTS", UDim2.new(1, -10, 0, 20), UDim2.new(), Enum.Font.GothamBlack, 11, C_MUTED)
+		for _, prod in ipairs(MonetizationConfig.DEV_PRODUCTS) do
+			local accent = Catalog.hexToColor3(prod.colorHex)
+			local row = makeFrame(modalScroll, "PR_" .. prod.key, UDim2.new(1, -10, 0, 58), UDim2.new(), C_CARD, 9)
+			addStroke(row, accent, 1.5)
+			makeLabel(row, prod.icon .. " " .. prod.name, UDim2.new(0.68, 0, 0, 20), UDim2.fromOffset(10, 6), Enum.Font.GothamBlack, 12, C_TEXT)
+			makeLabel(row, prod.description, UDim2.new(0.68, 0, 0, 26), UDim2.fromOffset(10, 26), Enum.Font.GothamMedium, 10, C_MUTED).TextWrapped = true
+			makeButton(row, string.format("R$ %d · BUY", prod.robux), UDim2.fromOffset(124, 32), UDim2.new(1, -134, 0, 13), accent, Color3.new(1, 1, 1), function()
+				ClientState.invoke("buyProduct", prod.key)
+			end)
+		end
 	end
 end
 
@@ -1018,7 +1107,16 @@ refreshAll = function()
 		lastInspKey = ik
 		refreshInspector()
 	end
-	local mk = tostring(activeModal or "") .. "|" .. tostring(snap.structureRev) .. "|" .. tostring(#snap.contracts) .. "|" .. tostring(snap.jamCount) .. "|" .. tostring(#snap.unlockedTechs) .. "|" .. tostring(#snap.upgrades) .. "|" .. tostring(math.floor(snap.cash / 50))
+	local passSig = ""
+	if type(snap.ownedPasses) == "table" then
+		for k, v in pairs(snap.ownedPasses) do
+			if v then
+				passSig ..= k .. ","
+			end
+		end
+	end
+	local dailySig = if snap.dailyStatus then (tostring(snap.dailyStatus.canClaim) .. ":" .. tostring(snap.dailyStatus.streak)) else ""
+	local mk = tostring(activeModal or "") .. "|" .. tostring(snap.structureRev) .. "|" .. tostring(#snap.contracts) .. "|" .. tostring(snap.jamCount) .. "|" .. tostring(#snap.unlockedTechs) .. "|" .. tostring(#snap.upgrades) .. "|" .. tostring(math.floor(snap.cash / 50)) .. "|" .. passSig .. "|" .. dailySig
 	if mk ~= lastModalKey then
 		lastModalKey = mk
 		refreshModal()

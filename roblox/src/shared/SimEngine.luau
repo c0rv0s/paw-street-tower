@@ -3,6 +3,7 @@
 
 local Catalog = require(script.Parent.Catalog)
 local Market = require(script.Parent.Market)
+local MonetizationConfig = require(script.Parent.MonetizationConfig)
 
 local SimEngine = {}
 
@@ -30,6 +31,10 @@ end
 
 function SimEngine.hasUpgrade(state: any, upgradeId: string): boolean
 	return listHas(state.upgrades, upgradeId)
+end
+
+function SimEngine.hasPass(state: any, passKey: string): boolean
+	return type(state.ownedPasses) == "table" and state.ownedPasses[passKey] == true
 end
 
 function SimEngine.isResourceUnlocked(state: any, resId: string): boolean
@@ -132,6 +137,7 @@ end
 
 function SimEngine.syncAutoRoutes(state: any)
 	local hasBulk = SimEngine.hasUpgrade(state, "BULK_FREIGHT")
+	local turboMult = if SimEngine.hasPass(state, "TURBO_COURIERS") then 2 else 1
 	local existingByKey: { [string]: any } = {}
 	for _, e in ipairs(state.edges) do
 		local key = e.fromId .. "|" .. e.toId .. "|" .. e.resource
@@ -159,7 +165,7 @@ function SimEngine.syncAutoRoutes(state: any)
 									seen[key] = true
 									local prev = existingByKey[key]
 									if prev then
-										prev.capacityPerSec = Catalog.getEdgeCapacity(prev.level, hasBulk)
+										prev.capacityPerSec = Catalog.getEdgeCapacity(prev.level, hasBulk) * turboMult
 										table.insert(nextEdges, prev)
 									else
 										local id = "E" .. tostring(nextNum)
@@ -173,7 +179,7 @@ function SimEngine.syncAutoRoutes(state: any)
 											fromId = fromNode.id,
 											toId = toNode.id,
 											resource = outRes,
-											capacityPerSec = Catalog.getEdgeCapacity(1, hasBulk),
+											capacityPerSec = Catalog.getEdgeCapacity(1, hasBulk) * turboMult,
 											level = 1,
 											priority = defaultPrio,
 											currentFlowPerSec = 0,
@@ -510,6 +516,12 @@ function SimEngine.createInitialState(options: { quickStart: boolean? }?): any
 			totalRevenue = 0,
 			totalExpenses = 0,
 		},
+		ownedPasses = {},
+		daily = {
+			lastClaimUnix = 0,
+			streak = 0,
+		},
+		processedReceipts = {},
 		logs = {
 			"Welcome to Paw Street Tower! Click LOT 01 (+ BUILD) to place an Ore Loading Dock, or press Quick Start!",
 		},
@@ -565,6 +577,8 @@ function SimEngine.stepTower(
 	local leanMult = (if SimEngine.hasUpgrade(state, "LEAN_OPS") then 0.72 else 1.0)
 		* (if SimEngine.hasUpgrade(state, "OFFICE_WING_1") then 0.9 else 1.0)
 	local tradeImpactMult = if SimEngine.hasUpgrade(state, "ALGO_TRADING") then 0.6 else 1.0
+	local profitMult = if SimEngine.hasPass(state, "DOUBLE_PROFIT") then 2.0 else 1.0
+	local vipContractMult = if SimEngine.hasPass(state, "VIP_CEO") then 1.25 else 1.0
 
 	-- 0. Run Predictive AI Autopilot every 4 ticks
 	if state.activeAiTier > 0 and state.tick % 4 == 0 then
@@ -919,7 +933,7 @@ function SimEngine.stepTower(
 									local deliver = math.min(capQty, rem)
 									c.deliveredQty += deliver
 									node.inventory[res] = math.max(0, (node.inventory[res] or 0) - deliver)
-									local rev = deliver * c.pricePerUnit
+									local rev = deliver * c.pricePerUnit * profitMult
 									state.cash += rev
 									state.stats.totalRevenue += rev
 									nodeDelta += rev
@@ -939,7 +953,7 @@ function SimEngine.stepTower(
 							end
 						else
 							node.inventory[res] = math.max(0, (node.inventory[res] or 0) - capQty)
-							local rev = capQty * price
+							local rev = capQty * price * profitMult
 							state.cash += rev
 							state.stats.totalRevenue += rev
 							nodeDelta += rev
@@ -975,10 +989,11 @@ function SimEngine.stepTower(
 	for _, c in ipairs(state.contracts) do
 		c.remainingSec -= dtSec
 		if c.accepted and c.deliveredQty >= c.requiredQty - 0.01 then
-			state.cash += c.bonusCash
-			state.stats.totalRevenue += c.bonusCash
+			local payout = math.floor(c.bonusCash * profitMult * vipContractMult + 0.5)
+			state.cash += payout
+			state.stats.totalRevenue += payout
 			state.stats.contractsCompleted += 1
-			pushLog(state, string.format("CONTRACT DONE (%s): +%s!", c.client, Catalog.formatMoney(c.bonusCash)))
+			pushLog(state, string.format("CONTRACT DONE (%s): +%s!", c.client, Catalog.formatMoney(payout)))
 		elseif c.remainingSec <= 0 then
 			if c.accepted then
 				state.cash -= c.penaltyCash
@@ -1045,20 +1060,29 @@ function SimEngine.buyYardExpansion(state: any): (boolean, string)
 	if cur >= Catalog.MAX_YARD_EXPANSIONS then
 		return false, "Yard already maxed"
 	end
-	if state.cash < Catalog.YARD_EXPANSION_COST then
-		return false, "Need " .. Catalog.formatMoney(Catalog.YARD_EXPANSION_COST)
+	local cost = Catalog.getNextYardExpansionCost(cur)
+	if state.cash < cost then
+		return false, "Need " .. Catalog.formatMoney(cost)
 	end
-	state.cash -= Catalog.YARD_EXPANSION_COST
-	state.yardExpansions = cur + 1
-	if not listHas(state.unlockedSlots, "Y7") then
-		table.insert(state.unlockedSlots, "Y7")
+	state.cash -= cost
+	local nextExp = cur + 1
+	state.yardExpansions = nextExp
+	local openA = if nextExp == 2 then "Y7" else "Y13"
+	local openB = if nextExp == 2 then "Y8" else "Y14"
+	if not listHas(state.unlockedSlots, openA) then
+		table.insert(state.unlockedSlots, openA)
 	end
-	if not listHas(state.unlockedSlots, "Y8") then
-		table.insert(state.unlockedSlots, "Y8")
+	if not listHas(state.unlockedSlots, openB) then
+		table.insert(state.unlockedSlots, openB)
 	end
 	state.structureRev = (state.structureRev or 0) + 1
-	pushLog(state, "WEST YARD EXPANDED! LOT 07 & LOT 08 open!")
-	return true, "West Yard Expanded (+6 Lots)!"
+	if nextExp == 2 then
+		pushLog(state, "WEST YARD EXPANDED! LOT 07 & LOT 08 open!")
+		return true, "West Yard Expanded (+6 Lots)!"
+	else
+		pushLog(state, "NORTH YARD EXPANDED! LOT 13 & LOT 14 open!")
+		return true, "North Yard Expanded (+6 Lots)!"
+	end
 end
 
 function SimEngine.buyNewFloor(state: any): (boolean, string)
@@ -1226,6 +1250,7 @@ end
 
 function SimEngine.upgradeEdge(state: any, edgeId: string): (boolean, string)
 	local hasBulk = SimEngine.hasUpgrade(state, "BULK_FREIGHT")
+	local turboMult = if SimEngine.hasPass(state, "TURBO_COURIERS") then 2 else 1
 	for _, e in ipairs(state.edges) do
 		if e.id == edgeId then
 			local cost = Catalog.getEdgeUpgradeCost(e)
@@ -1234,7 +1259,7 @@ function SimEngine.upgradeEdge(state: any, edgeId: string): (boolean, string)
 			end
 			state.cash -= cost
 			e.level += 1
-			e.capacityPerSec = Catalog.getEdgeCapacity(e.level, hasBulk)
+			e.capacityPerSec = Catalog.getEdgeCapacity(e.level, hasBulk) * turboMult
 			return true, "Courier route Lv." .. tostring(e.level)
 		end
 	end
@@ -1327,6 +1352,49 @@ function SimEngine.repayDebt(state: any): (boolean, string)
 	return true, "Repaid " .. Catalog.formatMoney(pay)
 end
 
+function SimEngine.grantPass(state: any, passKey: string)
+	if type(state.ownedPasses) ~= "table" then
+		state.ownedPasses = {}
+	end
+	if state.ownedPasses[passKey] then
+		return
+	end
+	state.ownedPasses[passKey] = true
+	if passKey == "TURBO_COURIERS" then
+		SimEngine.syncAutoRoutes(state)
+	elseif passKey == "VIP_CEO" then
+		if not SimEngine.hasTech(state, "TECH_QUANT_AI") then
+			table.insert(state.unlockedTechs, "TECH_QUANT_AI")
+		end
+		state.structureRev = (state.structureRev or 0) + 1
+	elseif passKey == "GOLDEN_CATS" then
+		state.structureRev = (state.structureRev or 0) + 1
+	end
+	local gp = MonetizationConfig.GAMEPASS_BY_KEY[passKey]
+	if gp then
+		pushLog(state, gp.icon .. " GAMEPASS ACTIVE: " .. gp.name .. "!")
+	end
+end
+
+function SimEngine.claimDailyReward(state: any, nowUnix: number): (boolean, string, number)
+	if type(state.daily) ~= "table" then
+		state.daily = { lastClaimUnix = 0, streak = 0 }
+	end
+	local status = MonetizationConfig.getDailyStatus(state.daily, nowUnix)
+	if not status.canClaim then
+		local hrs = math.floor(status.cooldownSec / 3600)
+		local mins = math.floor((status.cooldownSec % 3600) / 60)
+		return false, string.format("Next daily reward in %dh %dm!", hrs, mins), 0
+	end
+	state.daily.lastClaimUnix = nowUnix
+	state.daily.streak = status.nextDay
+	state.cash += status.rewardCash
+	state.stats.totalRevenue += status.rewardCash
+	local msg = string.format("🎁 Day %d Daily Reward: +%s!", status.nextDay, Catalog.formatMoney(status.rewardCash))
+	pushLog(state, msg)
+	return true, msg, status.rewardCash
+end
+
 -- Compact state snapshot for client HUD & 60 FPS Cat Animator
 function SimEngine.makeSnapshot(state: any, plotIndex: number): any
 	local totalCats = 0
@@ -1388,6 +1456,8 @@ function SimEngine.makeSnapshot(state: any, plotIndex: number): any
 		contracts = state.contracts,
 		totalCats = totalCats,
 		jamCount = jamCount,
+		ownedPasses = state.ownedPasses or {},
+		dailyStatus = MonetizationConfig.getDailyStatus(state.daily, os.time()),
 		stats = state.stats,
 		logs = state.logs,
 	}
@@ -1409,6 +1479,9 @@ function SimEngine.serializeForSave(state: any): any
 		nextNodeNum = state.nextNodeNum,
 		nextEdgeNum = state.nextEdgeNum,
 		stats = state.stats,
+		ownedPasses = state.ownedPasses or {},
+		daily = state.daily or { lastClaimUnix = 0, streak = 0 },
+		processedReceipts = state.processedReceipts or {},
 	}
 end
 
@@ -1451,6 +1524,18 @@ function SimEngine.deserializeSave(raw: any): any
 		base.stats.contractsCompleted = tonumber(raw.stats.contractsCompleted) or 0
 		base.stats.contractsFailed = tonumber(raw.stats.contractsFailed) or 0
 		base.stats.peakCashPerSec = tonumber(raw.stats.peakCashPerSec) or 0
+	end
+	if type(raw.ownedPasses) == "table" then
+		base.ownedPasses = raw.ownedPasses
+	end
+	if type(raw.daily) == "table" then
+		base.daily = {
+			lastClaimUnix = tonumber(raw.daily.lastClaimUnix) or 0,
+			streak = tonumber(raw.daily.streak) or 0,
+		}
+	end
+	if type(raw.processedReceipts) == "table" then
+		base.processedReceipts = raw.processedReceipts
 	end
 	SimEngine.syncAutoRoutes(base)
 	return base

@@ -9,10 +9,12 @@ local Catalog = require(Shared:WaitForChild("Catalog"))
 local Market = require(Shared:WaitForChild("Market"))
 local Layout = require(Shared:WaitForChild("Layout"))
 local SimEngine = require(Shared:WaitForChild("SimEngine"))
+local MonetizationConfig = require(Shared:WaitForChild("MonetizationConfig"))
 
 local WorldBuilder = require(script.Parent:WaitForChild("WorldBuilder"))
 local TowerPhysicalBuilder = require(script.Parent:WaitForChild("TowerPhysicalBuilder"))
 local DataService = require(script.Parent:WaitForChild("DataService"))
+local MonetizationService = require(script.Parent:WaitForChild("MonetizationService"))
 
 -- 1. Create Remotes folder for clean Client <-> Server RPC & live state sync
 local remotes = Instance.new("Folder")
@@ -39,11 +41,13 @@ toastRE.Parent = remotes
 local world = WorldBuilder.buildWorld()
 local towerPlotsFolder = world:WaitForChild("TowerPlots") :: Folder
 
--- 3. Shared Server-Wide Live Market & Shock Scheduler!
+-- 3. Shared Server-Wide Live Market, Shock Scheduler & Server Bull Market Boost!
 local sharedMarket = Market.createInitialMarket()
 local activeShock: any? = nil
 local upcomingShock: any? = Market.rollShock(nil)
 local nextShockInSec = 42.0
+local bullMarketRemainingSec = 0.0
+local bullMarketBuyerName = ""
 local serverSimTick = 0
 
 -- 4. Per-Player Tower Session Registry
@@ -97,6 +101,9 @@ local function makeMarketPacket(): any
 		activeShock = activeShock,
 		upcomingShock = upcomingShock,
 		nextShockInSec = math.ceil(nextShockInSec),
+		bullMarket = if bullMarketRemainingSec > 0
+			then { remainingSec = math.ceil(bullMarketRemainingSec), buyerName = bullMarketBuyerName }
+			else nil,
 	}
 end
 
@@ -112,6 +119,52 @@ local function pushPlayerState(sess: PlayerSession)
 	sess.catsVal.Value = snap.totalCats
 	stateSyncRE:FireClient(sess.player, snap)
 end
+
+-- Initialize Roblox MarketplaceService (Gamepasses + Idempotent Dev Products!)
+MonetizationService.init({
+	getSessionByUserId = function(userId: number): any?
+		for plr, sess in pairs(sessions) do
+			if plr.UserId == userId then
+				return sess
+			end
+		end
+		return nil
+	end,
+	onGrantPass = function(sess: any, passKey: string, _isLivePurchase: boolean)
+		SimEngine.grantPass(sess.state, passKey)
+		pushPlayerState(sess)
+	end,
+	onGrantProduct = function(sess: any, productKey: string): (boolean, string)
+		local prod = MonetizationConfig.PRODUCT_BY_KEY[productKey]
+		if not prod then
+			return false, "Unknown product"
+		end
+		if prod.cashGrant and prod.cashGrant > 0 then
+			sess.state.cash += prod.cashGrant
+			sess.state.stats.totalRevenue += prod.cashGrant
+			pushPlayerState(sess)
+			return true, "Added +" .. Catalog.formatMoney(prod.cashGrant) .. " to your Treasury!"
+		elseif prod.bullMarketSec and prod.bullMarketSec > 0 then
+			bullMarketRemainingSec = math.max(bullMarketRemainingSec, 0) + prod.bullMarketSec
+			bullMarketBuyerName = sess.player.DisplayName
+			marketSyncRE:FireAllClients(makeMarketPacket())
+			toastRE:FireAllClients(
+				"🚀 " .. bullMarketBuyerName .. " launched a SERVER BULL MARKET! +50% ALL PRICES!",
+				true
+			)
+			return true, "Server Bull Market active (+50% ALL PRICES)!"
+		end
+		return false, "Invalid product reward"
+	end,
+	onSaveSession = function(sess: any)
+		task.spawn(function()
+			DataService.savePlayer(sess.player.UserId, SimEngine.serializeForSave(sess.state))
+		end)
+	end,
+	notifyPlayer = function(plr: Player, msg: string, isGood: boolean)
+		toastRE:FireClient(plr, msg, isGood)
+	end,
+})
 
 -- 5. Player Join & Leave Lifecycle
 Players.PlayerAdded:Connect(function(player: Player)
@@ -170,6 +223,12 @@ Players.PlayerAdded:Connect(function(player: Player)
 
 	pushPlayerState(sess)
 	marketSyncRE:FireClient(player, makeMarketPacket())
+
+	-- Sync any Roblox Gamepasses owned by this player asynchronously!
+	task.spawn(function()
+		MonetizationService.syncPlayerPasses(player, sess)
+		pushPlayerState(sess)
+	end)
 end)
 
 Players.PlayerRemoving:Connect(function(player: Player)
@@ -263,6 +322,19 @@ actionRF.OnServerInvoke = function(player: Player, actionName: string, arg1: any
 				msg = "Teleported to Floor " .. tostring(fl)
 			end
 		end
+	elseif actionName == "buyPass" and type(arg1) == "string" then
+		ok, msg = MonetizationService.promptPass(player, sess, arg1)
+	elseif actionName == "buyProduct" and type(arg1) == "string" then
+		ok, msg = MonetizationService.promptProduct(player, sess, arg1)
+	elseif actionName == "claimDaily" then
+		local claimedOk, claimMsg = SimEngine.claimDailyReward(st, os.time())
+		ok = claimedOk
+		msg = claimMsg
+		if ok then
+			task.spawn(function()
+				DataService.savePlayer(player.UserId, SimEngine.serializeForSave(st))
+			end)
+		end
 	elseif actionName == "resetTower" then
 		sess.state = SimEngine.createInitialState()
 		sess.lastBuiltRev = -1
@@ -311,8 +383,14 @@ task.spawn(function()
 			end
 		end
 
+		-- Tick Server-Wide Bull Market Boost
+		if bullMarketRemainingSec > 0 then
+			bullMarketRemainingSec = math.max(0, bullMarketRemainingSec - TICK_DT)
+		end
+
 		local recordHist = (serverSimTick % 5 == 0)
-		Market.step(sharedMarket, activeShock, TICK_DT, recordHist)
+		local bullMult = if bullMarketRemainingSec > 0 then 1.5 else 1.0
+		Market.step(sharedMarket, activeShock, TICK_DT, recordHist, bullMult)
 
 		-- Step each active player's skyscraper
 		for _, sess in pairs(sessions) do
